@@ -1,14 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getReadiness } from "@/lib/api/status";
-import { cn } from "@/lib/utils";
 
 export function ServiceStatus() {
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<"checking" | "ready" | "unavailable">(
     "checking",
   );
+  const message = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -21,8 +21,24 @@ export function ServiceStatus() {
   }, [attempt]);
 
   return (
-    <section className="mt-8 space-y-3" aria-label="Service health">
-      <p role="status">
+    <section
+      className="shell-divider space-y-3 border-t pt-4"
+      aria-label="Service health"
+    >
+      <p
+        ref={message}
+        role="status"
+        tabIndex={-1}
+        className="text-sm"
+        style={{
+          color:
+            status === "ready"
+              ? "var(--success)"
+              : status === "unavailable"
+                ? "var(--error)"
+                : "var(--muted)",
+        }}
+      >
         {status === "checking" && "Checking API readiness…"}
         {status === "ready" && "API and database ready"}
         {status === "unavailable" && "API or database unavailable"}
@@ -30,13 +46,12 @@ export function ServiceStatus() {
       {status === "unavailable" && (
         <button
           type="button"
-          className={cn(
-            "rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground",
-            "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
-          )}
+          className="control"
+          data-variant="primary"
           onClick={() => {
             setStatus("checking");
             setAttempt((value) => value + 1);
+            message.current?.focus();
           }}
         >
           Retry check

@@ -1,13 +1,17 @@
+import { AppShell } from "@/components/app-shell";
 import { ServiceStatus } from "@/components/service-status";
 
 export default function Page() {
   return (
-    <main className="mx-auto max-w-xl px-6 py-16">
-      <h1 className="text-3xl font-semibold">FinFetch</h1>
-      <p className="mt-3 text-muted-foreground">
-        Engineering foundation. Synthetic data mode.
-      </p>
-      <ServiceStatus />
-    </main>
+    <AppShell title="Home" current="home">
+      <section
+        className="panel max-w-3xl space-y-4 p-4 sm:p-6"
+        aria-labelledby="workspace-title"
+      >
+        <h2 id="workspace-title">FinFetch</h2>
+        <p className="secondary-text">Synthetic data mode.</p>
+        <ServiceStatus />
+      </section>
+    </AppShell>
   );
 }

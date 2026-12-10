@@ -2,7 +2,7 @@
 
 **Updated 10 December 2026**
 
-M0A closure, M0B findings, and M1A closure and System Design reconciliation are owner-approved. The owner authorized a local M0–M1A commit on `dev` and authorized M1B to start with visual direction for review. Credential rotation, V1 deployment and history disposition, and V1 tag approval remain open.
+M0A closure, M0B findings, M1A closure and System Design reconciliation, and M1B implementation and local verification are owner-approved. The owner authorized the local M1B commit on `dev`. Credential rotation, V1 deployment and history disposition, and V1 tag approval remain open.
 
 ## Source of truth
 
@@ -22,7 +22,7 @@ M0A closure, M0B findings, and M1A closure and System Design reconciliation are 
 | M0A · V1 audit and closure | Findings accepted. Closure verified. Security disposition open. | Sanitized audit, source anchor, MongoDB inventory, encrypted backup and isolated restore, approved no-migration decision. |
 | M0B · Feasibility | Owner-approved | Dated rights register, US then India evidence, Gemini and infrastructure experiments. Keep unresolved capabilities gated. |
 | M1A · Engineering foundation | Owner-approved | Independent locked V2 applications, isolated PostgreSQL, health integration, browser smoke tests, workflow review and reconciled System Design. Hosted CI has not run. |
-| M1B · Design system and shells | Authorized for visual direction review | Approve the visual foundation before preparing Stitch prompts. Approve the resulting designs before affected UI work. |
+| M1B · Design system and shells | Owner-approved | Approved component and shell references, responsive public shell, signed-in shell variant, and local verification evidence below. |
 | M1C · Account lifecycle | Pending | Accepted M1B and account design, isolated test mail, and validated OAuth settings. |
 | M1D · Integration baseline | Pending | Accepted account contract and approved staging scope. |
 | M2 · Data engine | Pending | Accepted M1 and dataset rights and capabilities. |
@@ -63,7 +63,7 @@ The three documents were copied from the Desktop originals with matching SHA-256
 | Engineering after approval | Apply V1 maintenance fixes if needed, and verify ownership, supported dependencies and secure configuration. The V2 tree retires the affected runtime files and tracked bytecode. | Required for any maintained public V1 instance. Preserved V1 history still contains the disclosed credentials. |
 | Engineering (M2) and project owner | Retry authorized SEC integration in an approved environment and record free US equity-price evidence first, then India. Verify separately any public display, redistribution, storage, derivation, export or AI rights. Seek approval for a reduced release or demo if necessary. | SEC integration returned 403 in M0B. Public price-driven research remains blocked in both markets. |
 | Engineering (M1C, M1D and M6) and project owner | Verify transactional delivery and Google OAuth. Confirm the free model quota, rights for approved public documents, private-file policy and a permitted grounding option. | Private AI document processing and native web grounding remain disabled. Real mail and OAuth remain release gates. |
-| Project owner | Approve the M1B visual direction and resulting Stitch designs. Authorize any remote Git activity and free staging separately. | M1B UI work is design-gated. Hosted CI and hosting verification await authorized Git and staging activity. |
+| Project owner | Review M1C designs and separately authorize any remote Git activity and free staging. | Hosted CI and hosting verification await authorized Git and staging activity. |
 
 ## M0B findings and verification
 
@@ -114,7 +114,28 @@ The Desktop blueprint was copied into the single root `docs/` directory and veri
 
 **Local closure verification.** Re-ran frontend lint, formatting, TypeScript, four Vitest tests and the production build. Re-ran backend Ruff lint and formatting, mypy, uv lock validation and six pytest tests, including PostgreSQL integration. A fresh isolated PostgreSQL cluster passed pre-migration liveness/readiness, upgrade, head and drift verification, repeat upgrade and migrated readiness. Two Chromium smoke tests passed against production Next.js, FastAPI and that database. The scratch cluster was stopped and removed. npm and pip-audit returned zero known V2 advisories. The Actions workflow was parsed as YAML locally. The redacted scan and file eligibility check found no current credential leaks, actual dotenv files, backups, bytecode or generated build/test files in the V2 working-tree candidate. The separate historical scan previously reported three V1 findings. Hosted CI, hosting, production SSE and historical remediation remain unverified. The clean installs recorded above remain applicable because the manifests and locks did not change in closure.
 
-**Next approval gate.** M1B starts with a proposal for visual identity, colors, typography, themes and the minimal design foundation. After visual approval, prepare the focused Stitch sequence and prompts. Wait for approved Stitch designs before affected UI implementation. Account flows remain M1C and integration verification remains M1D.
+**Local baseline.** Commit `a2d3da6885301b0a0f2291fc11431d1720756f97` records M0–M1A on `dev`, directly after the preserved V1 anchor. The staged whitespace check, redacted Gitleaks scan and 52-file index review passed. Only the safe environment examples were included. The local working tree was clean after the commit. Remote refs and hosted environments were untouched.
+
+## M1B visual foundation and Stitch
+
+The owner approved the neutral surfaces, teal brand accent, typographic FinFetch wordmark, Geist Sans, light/dark/system themes and responsive navigation approach. [System Design §4.3](FinFetch_V2_System_Design.md#43-m1b-visual-foundation-and-component-tokens) records the exact palette and remaining design tokens, with distinct market movement colors and labeled state patterns.
+
+| Stitch pass | Scope and approval |
+| --- | --- |
+| 1 · Shared visual foundation | Owner-approved. Reviewed the Light Reference Sheet, Dark Reference Sheet, Compact Phone Specimen (390 px), and Compact Tablet Specimen (768 px). [FinFetch Stitch project](https://stitch.google.com/projects/9844957081966446609) |
+| 2 · Application shells | Owner-approved. Reviewed all six HTML exports for 1440 px desktop, 768 px tablet and 390 px phone in light and dark. [FinFetch Stitch project](https://stitch.google.com/projects/9844957081966446609) |
+
+**Implementation.** The desktop sidebar, tablet drawer and phone header share the approved semantic tokens and self-hosted Geist. Search stays visible. Native dialogs provide keyboard dismissal and focus return. System follows the device, and explicit Light/Dark choices persist locally. Home retains the M1A health check and recovery action. Shared states cover loading, unavailable, denied and 404.
+
+The public shell exposes Home and labels Explore and News unavailable. Direct requests for Watchlists, Library and FinFetch AI show an access-denied state and a sign-in availability message. The signed-in shell accepts an account from its caller and is verified with a test fixture. It has no active session source until M1C. The Search scaffold preserves and clears input and displays service availability. Live search data, authentication, and feature interactions in the specimens remain phase-gated.
+
+**Design verification.** The four pass 1 exports show theme controls, focus examples and table containers with labeled synthetic data. The screener, export, alert and save examples remain component specimens. Across 94 token comparisons, tested text pairs reached at least 5.48:1 and tested control outline and focus pairs reached at least 3.17:1. [WCAG 2.2](https://www.w3.org/TR/WCAG22/)
+
+**Local verification.** The production Next.js build, TypeScript, ESLint and Prettier passed. Five Vitest cases passed, including signed-in navigation rendered with a fixture. Ten Chromium cases passed against the production frontend and FastAPI backed by isolated PostgreSQL. They covered light and dark at 320, 390, 768 and 1440 px, System mode, preference persistence and first paint, menu and Search keyboard focus and dismissal, restoration of Search input, the skip link, public access-denied pages, HTTP 404 and the M1A readiness/retry contract. Axe reported zero violations in the scanned states. Desktop and phone screenshots were visually reviewed in both palettes. Chromium confirmed Geist supplied the rupee, dollar and minus glyphs. Alembic reported no drift against the isolated database. The redacted source scan and npm advisory audit reported no findings for this change.
+
+The Playwright-managed server wrapper hung during teardown in the Windows sandbox. The same suite exited successfully with directly managed loopback servers, and that scratch PostgreSQL instance stopped cleanly. The earlier disposable database processes were stopped afterward. Hosted CI, screen-reader testing and authentication integration were outside this local verification.
+
+**Owner decision.** The M1B implementation and verification are accepted. The owner authorized the local M1B commit and the start of M1C with an account design review before affected UI work. Integration verification remains M1D.
 
 ## Phase update format
 

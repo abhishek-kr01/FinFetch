@@ -33,7 +33,14 @@ test("an unavailable API exposes a keyboard-operable retry", async ({
     "API or database unavailable",
   );
   await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("link", { name: "Skip to main content" }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(page.getByRole("button", { name: "Retry check" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("status")).toHaveText("API and database ready");
+  await expect(page.getByRole("status")).toBeFocused();
 });

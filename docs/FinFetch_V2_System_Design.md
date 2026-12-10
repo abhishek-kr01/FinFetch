@@ -268,6 +268,41 @@ TanStack Query manages server data, keys include resource identity, market, filt
 
 M1B establishes the minimum visual foundation: semantic tokens, type, spacing, radius, core components, light/dark/system, responsive shared shells, search placement and common states. Use approved patterns as later features need them. M1C handles authentication designs. M1D integrates typed clients, query isolation and error handling. Generate feature-specific prompts only for approved phases with affected UI.
 
+### 4.3 M1B visual foundation and component tokens
+
+Use the approved FinFetch wordmark, neutral surfaces, teal interaction accent, and Geist Sans. The role tokens below and the approved Stitch component sheets anchor the application shell designs. Track the shell approval and implementation evidence in PROJECT_STATUS.md.
+
+| Color role | Light | Dark |
+| --- | --- | --- |
+| Canvas | `#F7F8F7` | `#101817` |
+| Surface | `#FFFFFF` | `#182322` |
+| Text | `#162422` | `#EAF2EF` |
+| Supporting text | `#4D615B` | `#ADBFBA` |
+| Decorative divider | `#D8E1DD` | `#334541` |
+| Control outline | `#758981` | `#78908A` |
+| Brand and focus | `#096B5B` | `#62DDC0` |
+| On brand | `#FFFFFF` | `#10201C` |
+| Brand hover | `#075E50` | `#7CE7CE` |
+| Brand pressed | `#084F44` | `#4CCDB0` |
+| Neutral hover | `#EEF3F1` | `#23332F` |
+| Neutral pressed | `#E6EFEB` | `#2B403B` |
+| Selected tint | `#E4F4EE` | `#203C36` |
+| Success | `#206447` | `#78D8A9` |
+| Success tint | `#EAF6ED` | `#1C3529` |
+| Information | `#245988` | `#A6CFFD` |
+| Information tint | `#EDF4FC` | `#1D3045` |
+| Warning | `#805100` | `#F6CB7A` |
+| Warning tint | `#FFF4DA` | `#3A2D1C` |
+| Error | `#A63043` | `#FFA2AC` |
+| Error tint | `#FDEFF0` | `#42262C` |
+| Market up | `#386620` | `#B4DF89` |
+| Market down | `#9B3031` | `#FFAAA5` |
+
+- **Interaction and surfaces.** Apply Brand to primary actions and links, with On brand on filled actions. Use Brand hover and Brand pressed for the filled primary button. Use Neutral hover and Neutral pressed for quiet controls and rows. Use Selected tint with Brand text or an active marker, plus programmatic selection state. Decorative divider is for optional visual separation. Control outline identifies fields or outlined controls. Use Neutral hover with Supporting text for disabled buttons, with disabled semantics and a readable reason where needed. A destructive filled action uses Error with On brand. Use a black dialog scrim at 48% opacity in light mode and 64% in dark.
+- **Feedback and financial meaning.** Match each feedback foreground to its tint. Use Success for completion, Information for a general notice, Warning for stale or caution, and Error for failed or invalid states. Neutral states such as empty, no results, denied, offline or unavailable use Supporting text with explicit labels and a next action where appropriate. Market up and Market down are separate foregrounds on neutral surfaces. Pair them with signed values and an accessible direction label. Use Supporting text and “Unchanged” for a zero change. Missing or unauthorized data gets an explicit unavailable label. Any price specimen uses “Synthetic example,” a fictional symbol, currency, a source label and an as-of timestamp when relevant.
+- **Type and sizing.** Geist Sans with system fallbacks and weights 400, 500 and 600. Use 16/24 px body, 14/20 controls, 13/18 supporting labels, 20/28 section headings and 28/36 page titles. Use tabular numerals for aligned values and verify currency and minus glyphs. Use spacing steps of 4, 8, 12, 16, 24, 32 and 48 px. Use 8 px control radius, 12 px panel/dialog radius, 1 px outlines, a 2 px focus ring with a 2 px visible offset, and at least 44 px hit area for principal touch controls.
+- **Behavior.** Default to System with persistent Light and Dark overrides and equivalent structure in both palettes. Use a compact set of buttons, links, labeled fields, menus, dialogs, table basics, and feedback patterns. Reuse the M1A retry interaction as a shared recovery example. Respect keyboard order, reduced motion, visible focus, and wrapping. Keep horizontal overflow inside wide table containers. Enable a labeled sidebar on desktop, collapsible navigation on tablet, and a labeled menu on mobile. Keep Search discoverable at every size. Render public and signed-in shell variants using shared navigation and state patterns. Capability-gate unavailable actions.
+
 ## 5. Logical database design
 
 ### 5.1 Conventions and physical-design boundaries
@@ -1097,7 +1132,7 @@ The roadmap's M1D must not be dropped just because the recent M1A/B/C discussion
 | Public access, admin MFA and deletion/retention | Proposed policy | Approve guest access, admin strength and retention controls at the relevant phase gate. |
 | Job leasing and dedupe | Storage only in M1A | In M2, prefer the existing key and state names with incremental lease-fencing changes. Review concurrency and retries before enabling a scheduler. |
 | AI run executor and upload routing | Candidate host limits can constrain long streams and file sizes | Recheck free staging in M6. Prefer a bounded stream with persisted status and reconnect. Add a worker or private signed upload path only if the verified design requires it. |
-| Visual identity | Not finalized | Establish minimal tokens/shells in M1B with on-demand Stitch; no comprehensive upfront design |
+| Visual identity | Core direction, component and shell designs, and M1B implementation approved. | Use §4.3 and the approved Stitch references in PROJECT_STATUS.md for subsequent UI phases. |
 | Physical schemas/API DTOs | Logical blueprint | Freeze per milestone after actual code review; update this document if material architecture changes |
 
 ### 18.2 Review record
