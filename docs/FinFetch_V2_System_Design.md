@@ -1,0 +1,1115 @@
+# FinFetch V2 — System Design & Architecture Blueprint
+
+> Financial research made simple. Architecture-first engineering; UI/UX design on demand.
+
+| Document control | Value |
+|---|---|
+| Version | 1.0 — design review baseline |
+| Date | 10 December 2026 |
+| Status | Reconciled with local M1A for owner review. Future physical contracts and open decisions are phase-gated. |
+| Repository | `abhishek-kr01/FinFetch`, existing monorepo, `dev` development branch |
+| Product baseline | Approved V2 PRD, TRD, implementation roadmap and subsequent owner decisions |
+| Audience | Product owner, Codex, engineering and QA |
+| Scope | India + US equity research, watchlists, news, library and multimodal AI without RAG |
+| Budget | Free APIs and authorized free data sources only; no paid fallback or automatic upgrades |
+| Non-goals | Portfolio, wallet, trading, RAG, embeddings, vector infrastructure, autonomous agents, billing |
+
+## 0. How to use this document
+
+This blueprint describes the target architecture, domain boundaries, logical data model, API contracts and critical flows. It is not a claim that the target design already exists. Keep the PRD as the source of product scope, TRD as technical requirements, roadmap as delivery sequence, and this file as their architectural elaboration. `PROJECT_STATUS.md` records what is actually complete. `AGENTS.md` provides persistent working instructions. Do not copy all of this file into AGENTS.md.
+
+**Evidence basis.** Reconciled against the repository PRD, TRD, roadmap, M0A and M0B reports, and current M1A working tree on `dev` at the V1 preservation anchor. [PROJECT_STATUS.md](PROJECT_STATUS.md) records the closure checks, dates and dispositions. Provider and hosted evidence remains limited to the results recorded in M0B and the verification log.
+
+- **MUST:** approved requirement, security or data-integrity invariant.
+- **SHOULD:** recommended implementation choice; justified alternatives are acceptable after review.
+- **PROPOSED:** concrete design default for reconciliation and owner approval; not yet a frozen physical contract.
+- **GATED:** capability must remain unavailable until evidence and permissions pass.
+- **DEFERRED:** outside V2. Do not build supporting infrastructure merely to anticipate it.
+
+Precedence: explicit later owner decisions supersede earlier proposals; PRD defines scope, TRD constraints, roadmap sequence. If a discrepancy remains, record it and obtain approval rather than silently changing scope. For already implemented APIs or migrations, inspect their actual contracts first; preserve compatible behavior and evolve through migrations. Examples and diagram identifiers below are proposed names, not existing schema assertions. SQLAlchemy/Alembic and generated FastAPI OpenAPI become the executable contracts as milestones land.
+
+### Contents
+
+1. Baseline, boundaries and design drivers
+2. High-level architecture and deployment topology
+3. Low-level architecture, module boundaries and repository
+4. Frontend architecture and incremental design
+5. Logical database design, ER diagrams and data dictionary
+6. API design and contracts
+7. Identity, authorization and account flows
+8. Financial data engine and provider permissions
+9. Calculations and research services
+10. Watchlists, news, events, alerts and library
+11. AI orchestration without RAG
+12. Files, document processing and lifecycle
+13. Background jobs, concurrency and caching
+14. Security, privacy and threat model
+15. Infrastructure, operations and failure handling
+16. Quality, verification and performance
+17. Milestones, traceability and release gates
+18. Open decisions, reconciliation and Codex handoff
+
+## 1. Baseline, boundaries and design drivers
+
+### 1.1 Approved decisions
+
+| Concern | Direction |
+|---|---|
+| Product | A research workspace that a beginner can use without training; progressively disclose financial complexity |
+| Navigation | Home, Explore, Watchlists, News, Library, FinFetch AI; settings and calculators secondary; admin separate |
+| Market | India (NSE/BSE) and US (NYSE/NASDAQ) targeted; US integration first; only proven coverage activated |
+| Price freshness | Freshest reliable authorized free feed; real-time when justified, delayed, latest close, permitted stale data, unavailable |
+| Architecture | Next.js + TypeScript frontend; Python/FastAPI modular monolith; PostgreSQL; independent npm/uv lockfiles |
+| Transport | Same-origin browser API; REST for domain actions; SSE for AI responses |
+| Persistence | Fresh PostgreSQL, zero V1 data migration; private object storage for approved files |
+| AI | Gemini, native tools and structured outputs; direct document context, no retrieval indexing |
+| Jobs | PostgreSQL-backed durable scheduling and execution, one backend codebase |
+| Delivery | Existing repo, `dev`, owner-approved checkpoints; `main` stable; no unauthorized deployment/push/tag/history rewrite |
+| Design | Small shared visual foundation; Stitch prompts automatically generated by Codex when UI work needs design; approval before affected UI implementation |
+
+Do not introduce Redis, WebSockets, Kafka, Kubernetes, Nx, Turborepo, microservices, separate vector/search systems or external agent frameworks as prerequisites. Do not expose infrastructure details as unnecessary user controls. No position quantities, cost basis, cash balances, holdings, portfolio analytics, recommendation engine or automated orders.
+
+### 1.2 Current state and gates
+
+| Evidence from reported results | Implication |
+|---|---|
+| M0A backup/isolated restore verified 31,664 documents, nine collections, 16 index definitions; V1 baseline `cf3ffdea` | Retain encrypted backup outside Git; do not import V1 data into V2 |
+| V1 source/bytecode secrets, insecure JWT fallback and chat ownership vulnerability; history scan still finds three V1 findings | Owner rotation/session invalidation and security disposition remain open. Keep unsafe V1 runtime stopped; no new public V1 tag until approved |
+| M0B found no verified free equity-price source with public display rights in either market; SEC structured requests returned 403 | Price datasets remain gated; no evasion, no restricted scraping. Synthetic fixtures unblock development only |
+| M0B reported Gemini authenticated; synthetic multi-turn, tool, streaming, PDF, PNG, DOCX and XLSX tests passed | Technical feasibility, not permission for private content or proof of production reliability |
+| Native grounding blocked; private AI uploads disabled under current privacy assessment | Keep both server-side gated; alternative free grounding requires validation; no paid workaround |
+| Local same-origin streaming/cookie forwarding and PostgreSQL locking/recovery tested | Keep chosen pattern; reverify in actual hosted environment |
+| M1A paths, contracts, current migration and CI configuration inspected against local code | See §§3.1, 5.6 and 6.2 for observed contracts and PROJECT_STATUS.md for test results. Hosted CI remains unverified. |
+
+Synthetic data must be isolated from authorized real data. Use explicit environment/dataset modes, conspicuous UI labeling, and no silent mixing. A public demo is not a production-ready financial release. Owner approval is required for a narrower launch if any MUST cannot be delivered for free.
+
+### 1.3 Quality attributes and trade-offs
+
+| Attribute | Design response |
+|---|---|
+| Usability | One recognizable entry point per task, fast summaries, optional advanced detail, clear missing-data states |
+| Financial accuracy | Decimal values, canonical IDs, exact periods, immutable provenance and deterministic formulas |
+| Maintainability | Modular monolith, typed boundaries, small adapters, versioned migrations, no speculative framework |
+| Availability | Cached reads, partial results, durable jobs, bounded retries, no upstream fan-out from browser |
+| Security | Server-side authorization, private storage, strict secrets, read-only AI tools and verified permissions |
+| Cost | Shared lawful cache, quota reservations, small initial universe, no paid fallback |
+| Extensibility | Provider and market adapters; isolated AI provider interface. No future feature implementation in V2 |
+
+## 2. High-level design (HLD)
+
+### 2.1 Context and container diagram
+
+```mermaid
+flowchart TB
+    Guest[Guest / signed-in researcher]
+    Admin[Authorized administrator]
+    Browser[Web browser]
+    Web[Next.js UI and same-origin API gateway]
+    API[FastAPI modular monolith]
+    Worker[Worker: same Python codebase]
+    PG[(PostgreSQL)]
+    Obj[(Private object storage)]
+    Sources[Authorized free financial sources]
+    AI[Gemini free API]
+    Mail[Verified free email service]
+    OAuth[Google OAuth]
+    Guest --> Browser
+    Admin --> Browser
+    Browser -->|HTTPS| Web
+    Web -->|REST and SSE| API
+    API --> PG
+    API --> Obj
+    API --> AI
+    API --> OAuth
+    API -->|enqueue| PG
+    Worker -->|lease jobs and write results| PG
+    Worker --> Sources
+    Worker --> Obj
+    Worker --> Mail
+    API -->|bounded permitted on-demand request| Sources
+```
+
+Next.js and FastAPI may run separately behind one browser-facing origin. The worker is a process role sharing the backend's code, migrations and persistence. Start with one scheduler/worker where the free host supports it. Use request-response domain reads backed by asynchronously accessed prepared data. Schedule expensive ingestion and file work. AI SSE supplies the long-lived browser response.
+
+### 2.2 Trust boundaries and communication
+
+| Boundary | Contract and protection |
+|---|---|
+| Browser → Next.js | HTTPS, safe redirects, CSP, accessible responses; only public configuration in client bundle |
+| Next.js → FastAPI | Same-origin path forwarding; preserve request ID, cookies, Origin, content type, status, streaming and Set-Cookie; strip unsafe hop-by-hop headers |
+| API → PostgreSQL | Least privilege service role, async pool, bound SQL, transactions; separate migration credentials where feasible |
+| API/worker → providers | Server credentials only, authorized dataset, rate limits, timeouts, approved host rules, normalized results |
+| API/worker → storage | Private object keys, authenticated access; short-lived signed links only when needed |
+| API → Gemini | Minimized approved data, model/tool budgets, redacted diagnostics; no private file submission until approved |
+| Worker → email | Fixed templates, verified sender, retries with idempotency; no sensitive financial content in notifications |
+
+Prefer a private backend network or gateway restriction when supported. If the backend is publicly reachable, it must enforce identical authentication, authorization, CSRF and quotas; proxy placement is not an authorization boundary. Never trust user/role headers supplied by the browser.
+
+### 2.3 Deployment and environments
+
+```mermaid
+flowchart LR
+    Dev[Local development: synthetic fixtures] --> CI[GitHub Actions]
+    CI --> Review[Owner review and required checks]
+    Review --> Stage[Isolated staging if feasible]
+    Stage --> Release[Approved main release]
+    Release --> Prod[Authorized production capabilities]
+```
+
+Local, CI, staging and production isolate databases, object keys, credentials and OAuth callbacks. No V1 database connection in V2 runtime. Hosted CI and hosting topology are open. Candidate free-tier services from TRD are not committed infrastructure; verify sleep, background jobs, API streaming, body limits, DB pools, backups, storage egress, billing exposure and email before selection. Never enable a paid plan without a later explicit scope decision.
+
+## 3. Low-level design (LLD)
+
+### 3.1 Logical repository layout
+
+The tree below records M1A paths. Module contracts in §3.2 describe later responsibilities. Introduce domain, provider, worker and AI modules under `backend/finfetch/`, and frontend feature folders, as their approved slices need them.
+
+```text
+FinFetch/
+  AGENTS.md
+  README.md
+  .gitignore
+  .github/workflows/
+  docs/
+    FinFetch_V2_PRD.md
+    FinFetch_V2_TRD.md
+    FinFetch_V2_Implementation_Roadmap.md
+    FinFetch_V2_System_Design.md
+    FinFetch_V2_M0A_Audit.md
+    FinFetch_V2_M0B_Feasibility.md
+    PROJECT_STATUS.md
+  frontend/
+    app/                 # Next.js App Router foundation page and layout
+    components/          # foundation status component
+    lib/api/             # same-origin readiness client
+    next.config.mjs      # /api/v1 forwarding to FastAPI
+    tests/
+    package.json
+    package-lock.json
+  backend/
+    finfetch/
+      api/               # versioned routes and Pydantic contracts
+      settings.py       # environment validation
+      db.py             # async engine, readiness and jobs model
+      http.py           # request IDs, safe logging and errors
+      main.py           # FastAPI app factory and lifespan
+    migrations/          # Alembic, only current milestone changes
+    tests/
+    pyproject.toml
+    uv.lock
+```
+
+### 3.2 Module contracts
+
+| Module / owner | Responsibilities | Depends on | Output boundary |
+|---|---|---|---|
+| Identity | Accounts, OAuth linking, passwords, tokens, sessions, role and deletion | DB, email, OAuth adapter | Authenticated principal, account DTO |
+| Market catalog | Markets, exchanges, issuers, instruments, symbol aliases, calendars | Reference data adapter, DB | Canonical IDs, supported coverage |
+| Source governance | Dataset registry, usage permissions, quota, capability flags | Reviewed evidence, DB | Permission decision and reason |
+| Ingestion | Fetch, parse, normalize, validate, persist revisions | Governance, providers, catalog, jobs | Valid dataset observations |
+| Financial research | Quotes, candles, statements, metrics, actions, profiles | Catalog, permitted stored data, calculation service | Provenance-bearing read DTOs |
+| Research tools | Screen, compare, calculate | Financial research, SQL read services | Deterministic result DTOs |
+| Watchlists | User lists, members, notes and related research | Identity, catalog, research | Owned watchlist DTOs |
+| News & events | Feeds, deduplication, issuer links, event calendar, reports | Governance, ingestion, catalog | Permitted content metadata |
+| Alerts & notifications | Rule evaluation, in-app delivery, email preferences | Identity, market events, jobs | Owned notifications, delivery state |
+| Files | Upload authorization, validation, parsing, retention, download | Identity, storage, jobs | Owned file metadata and bounded content |
+| Library | Saved objects, notes, query definitions and reuse | Identity, files, other domain read services | Owned saved items |
+| AI | Conversation state, model/tools, evidence, structured response, streaming | Identity, research, files, rights, usage | Owned chat and run DTOs |
+| Operations | Jobs, quotas, health, feedback, audit, controlled replay | All operational interfaces | Redacted admin-only status |
+
+### 3.3 Dependency rules
+
+```mermaid
+flowchart TD
+    Router[Router / request boundary] --> Auth[Principal and authorization dependencies]
+    Router --> Service[Application service]
+    Tools[AI tool registry] --> Service
+    Jobs[Worker handlers] --> Service
+    Service --> Rules[Domain rules and deterministic calculations]
+    Service --> Repo[Domain repository / unit of work]
+    Service --> Rights[Dataset permission and quota policy]
+    Rights --> Repo
+    Service --> Adapter[Authorized integration adapter]
+    Repo --> DB[(PostgreSQL)]
+    Adapter --> External[External system]
+```
+
+Routers handle transport and validation, not provider logic. Services own transaction boundaries, resource ownership checks and permitted data access. Repository interfaces should be introduced only for actual query or test needs; no generic repository factory or service locator. Cross-domain calls use explicit service interfaces. Use a transaction per atomic command, not one DB transaction spanning network I/O. Job handlers and AI tools use the same policies as normal endpoints. Domain calculation functions are pure where possible.
+
+## 4. Frontend architecture and incremental UI/UX
+
+### 4.1 Routes and navigation
+
+| Route family (proposed) | Primary navigation / purpose |
+|---|---|
+| `/` | Home or public research landing according to access policy |
+| `/explore` | Market selection, company directory, search and screener |
+| `/companies/[id]` | Overview, Financials, Analysis, News/Reports; explicit listing context when issuer has multiple listings |
+| `/compare` | Contextual Explore comparison of 2–5 instruments |
+| `/watchlists` | Named lists, membership, notes and alert entry |
+| `/news` | News, reports and calendar; company/watchlist filters |
+| `/library` | Saved research, notes, files and chat access |
+| `/ai`, `/ai/[id]` | AI workspace and owned conversation |
+| `/settings`, auth routes | Account, preferences, privacy, sessions, verification/recovery |
+| `/admin` | Separate protected internal operations workspace |
+
+No additional primary destination for screeners, charts, calculators, events or admin. Core pages have concise first viewport, familiar labels, inline metric explanations and contextual next actions. Advanced charts and tables are progressive disclosures. Price changes use sign/text as well as color. Responsive tables scroll within their container. Respect light/dark/system, keyboard, reduced motion and accessible chart summaries.
+
+TanStack Query manages server data, keys include resource identity, market, filter, period and user scope. Private data never enters shared SSR or CDN cache; sign-out and account change cancel requests and clear private query cache. URL state holds public filters/tabs only, not private prompts/tokens. Mutations invalidate related keys. Show distinct loading, empty, no results, stale, partial, denied and unavailable states. Preserve user input on recoverable errors. Backend capability flags determine what actions are available; hidden buttons do not substitute for server authorization.
+
+### 4.2 Stitch design-on-demand procedure (approved workflow)
+
+1. Read the PRD, TRD, System Design, roadmap and PROJECT_STATUS.md. Inspect the current implementation, approved visual references and current phase acceptance criteria.
+2. Identify new or significantly changed screens, layouts, components, interactions and responsive/accessibility states. Reuse approved patterns for routine work. Backend-only, database, API, internal service and infrastructure work proceeds within approved scope without Stitch.
+3. Automatically present a focused, self-contained Stitch prompt for the affected UI. Include purpose, approved functionality, target users, journey, visual identity, color and type tokens, spacing, layout and navigation, reusable and new components, and expected interactions. Cover desktop, tablet and mobile, plus light, dark and system themes. Provide applicable loading/skeleton, empty, error, unavailable, validation, success, disabled, hover, focus and selected states. Specify keyboard navigation, WCAG 2.2 AA, and financial provenance and freshness where relevant. Propose missing visual defaults for owner approval. Keep the design clear and minimal, within the current approved slice.
+4. Pause the affected UI. The owner runs Stitch and supplies approved designs, screenshots and any exports. Independent engineering may continue if it fits the approved phase and does not rely on a pending design decision.
+5. Inspect the approved references and exports. Implement the approved behavior using reusable components, treating exports as references. Verify visual fidelity, function, responsiveness, themes, keyboard, contrast, accessibility, feedback states, and applicable financial integrity, security and privacy. Obtain approval for significant changes.
+6. Record design references, technical decisions, checks, unresolved issues and the next approval gate in PROJECT_STATUS.md. Advance with explicit owner approval.
+
+M1B establishes the minimum visual foundation: semantic tokens, type, spacing, radius, core components, light/dark/system, responsive shared shells, search placement and common states. Use approved patterns as later features need them. M1C handles authentication designs. M1D integrates typed clients, query isolation and error handling. Generate feature-specific prompts only for approved phases with affected UI.
+
+## 5. Logical database design
+
+### 5.1 Conventions and physical-design boundaries
+
+PostgreSQL is canonical. Use UUIDs for API resources and domain entities where an opaque ID is needed. Internal storage can use a constrained natural or composite key when its identity is stable. M1A jobs use `job_key` as a text primary key. Use explicit foreign keys, UTC `timestamptz`, exchange-local `date`, and precision-tested `numeric` for amounts and financial ratios. Validate range and scale by field, using integer/bigint for counts or volume as appropriate. Serialize exact decimals as strings. Use null plus status/reason for missing values. Store publication, observation, ingestion and update times separately. Use `jsonb` for bounded variable shapes and typed columns for core relationships.
+
+In tables below `id` is the primary key unless noted. `owner_id` references users; ordinary mutable entities have created/updated timestamps; statuses are constrained enums or checked text. `UQ` means unique constraint; `IX` means suggested index. Named fields are logical minimums; physical types, migration names, nullable/default policies and SQLAlchemy mappings are frozen only in the relevant milestone. Apply reversible/forward-fix-safe migrations incrementally; do not create all tables during foundation. Existing M1A migrations must be inspected first.
+
+### 5.2 ER diagram — identity and user research
+
+```mermaid
+erDiagram
+    USERS ||--o{ IDENTITIES : authenticates_with
+    USERS ||--o{ SESSIONS : owns
+    USERS ||--o{ ACCOUNT_TOKENS : requests
+    USERS ||--o| PREFERENCES : configures
+    USERS ||--o{ WATCHLISTS : owns
+    WATCHLISTS ||--o{ WATCHLIST_ITEMS : contains
+    INSTRUMENTS ||--o{ WATCHLIST_ITEMS : references
+    USERS ||--o{ ALERTS : owns
+    INSTRUMENTS ||--o{ ALERTS : monitors
+    USERS ||--o{ NOTIFICATIONS : receives
+    ALERTS o|--o{ NOTIFICATIONS : triggers
+    USERS ||--o{ SAVED_ITEMS : owns
+    USERS ||--o{ RESEARCH_NOTES : writes
+    USERS ||--o{ FILES : owns
+```
+
+| Entity | Minimum logical fields | Invariants / index / lifecycle |
+|---|---|---|
+| `users` | id, email_normalized, display_name, password_hash nullable, email_verified_at, role, status, deleted_at | UQ normalized email, role USER/ADMIN, status active/pending/deleting/disabled; nullable password for federated-only account; no plaintext passwords |
+| `identities` | id, user_id, provider, provider_subject, linked_at | UQ(provider, subject); optionally UQ(user, provider) when one identity/provider supported; do not store unnecessary OAuth access tokens |
+| `sessions` | id, user_id, token_hash, issued_at, last_seen_at, idle_expires_at, absolute_expires_at, revoked_at | UQ token hash; IX user/revoked; revoke immediately on reset/deletion; never store raw tokens |
+| `account_tokens` | id, user_id, purpose, token_hash, expires_at, consumed_at | UQ token hash, IX user/purpose/expiry; single-use transactional consume; expired cleanup |
+| `preferences` | user_id PK/FK, theme, locale, notification preferences, onboarding status | one row per user, validated theme/system; no sensitive risk profile |
+| `watchlists` | id, owner_id, name | IX owner/updated, UQ(owner, normalized_name) proposed; owned child cascade on explicit delete |
+| `watchlist_items` | id, watchlist_id, instrument_id, note, sort_order | UQ(watchlist_id, instrument_id); IX instrument; membership authorization via parent; no quantities/cost |
+| `alerts` | id, owner_id, instrument_id, rule_type, direction, threshold, currency, reference_period, enabled, last_evaluated_at, last_triggered_at, last_valid_observation_id | IX enabled/instrument; positive thresholds where required; event rules gated; explicit prior observation semantics |
+| `notifications` | id, owner_id, alert_id nullable, kind, event_key, safe payload, created_at, read_at | UQ(owner, event_key), IX owner/created desc; alert deletion does not erase unrelated history |
+| `saved_items` | id, owner_id, kind, target reference or versioned query definition, title, created_at | per-kind validated reference, unique bookmark as applicable; no unlicensed snapshots; IX owner/kind/date |
+| `research_notes` | id, owner_id, optional issuer/instrument reference, title, body | IX owner/updated; bounded ordinary text search; no embeddings |
+
+Use separate target columns with check/FKs or a validated typed reference in `saved_items`; a polymorphic ID alone cannot enforce ownership. Resolve and authorize each kind on read/write. Saved screener/comparison stores parameters, not permanent financial data copies. Deleted references become unavailable gracefully; do not cascade unrelated saved research. Account deletion uses revoke/tombstone/cleanup, with retention decisions in §12/14.
+
+### 5.3 ER diagram — market catalog and source governance
+
+```mermaid
+erDiagram
+    MARKETS ||--o{ EXCHANGES : contains
+    EXCHANGES ||--o{ TRADING_SESSIONS : schedules
+    EXCHANGES ||--o{ INSTRUMENTS : lists
+    ISSUERS ||--o{ INSTRUMENTS : issues
+    ISSUERS ||--o{ ISSUER_IDENTIFIERS : identified_by
+    INSTRUMENTS ||--o{ INSTRUMENT_SYMBOLS : aliases
+    PROVIDERS ||--o{ DATASETS : supplies
+    DATASETS ||--o{ DATASET_RIGHTS : governed_by
+    INSTRUMENTS ||--o{ QUOTES : observed_as
+    DATASETS ||--o{ QUOTES : source
+    INSTRUMENTS ||--o{ CANDLES : priced_as
+    DATASETS ||--o{ CANDLES : source
+    INSTRUMENTS ||--o{ CORPORATE_ACTIONS : affected_by
+    DATASETS ||--o{ CORPORATE_ACTIONS : source
+    ISSUERS ||--o{ FILINGS : publishes
+    DATASETS ||--o{ FILINGS : source
+    FILINGS ||--o{ FINANCIAL_FACTS : contains
+    ISSUERS ||--o{ FINANCIAL_FACTS : reports
+    ISSUERS ||--o{ METRIC_SNAPSHOTS : measures
+    INSTRUMENTS o|--o{ METRIC_SNAPSHOTS : listing_context
+```
+
+| Entity | Minimum logical fields | Invariants / index / lifecycle |
+|---|---|---|
+| `markets` | id, country_code, name, active | UQ market code; target configuration separate from enabled data |
+| `exchanges` | id, market_id, exchange_code/MIC, timezone, default_currency | UQ exchange code; IANA timezone; market status from verified schedule |
+| `trading_sessions` | exchange_id, trading_date, opens_at, closes_at, status, source_ref | composite identity exchange/date/session kind if multiple sessions needed; holiday/half-day support |
+| `issuers` | id, legal_name, domicile_country, sector, industry, description, source_ref | name not unique; keep issuer separate from listing |
+| `issuer_identifiers` | issuer_id, namespace, value | UQ(namespace,value); e.g. CIK, approved Indian identifiers |
+| `instruments` | id, issuer_id, exchange_id, type, currency, status, source_ref | stable ID independent of ticker; IX issuer/exchange/status; V2 listed equities only (index references for market overview when licensed) |
+| `instrument_symbols` | id, instrument_id, exchange_id, normalized_symbol, valid_from, valid_to | UQ active exchange/symbol; prevent overlapping effective ranges; validate exchange equals instrument exchange |
+| `providers` | id, provider_key, name, status, base_url, plan_label | UQ provider_key; no secret values in table |
+| `datasets` | id, provider_id, dataset_key, market/coverage descriptor, feed_scope, delay, available_intervals, status | UQ(provider,dataset_key); distinguish consolidated, venue-only, official filings, synthetic |
+| `dataset_rights` | id, dataset_id, version, permission_type, decision, evidence_url/ref, reviewed_at, expires_at, retention, attribution, reviewer | UQ(dataset,version,permission_type); immutable review versions; unknown/expired → deny |
+| `quotes` | id, instrument_id, dataset_id, rights_version/ref, as_of, retrieved_at, trading_date, price, currency, feed_scope, status | UQ(instrument,dataset,as_of); IX instrument/dataset/as_of desc; no cross-feed substitutions without compatibility |
+| `candles` | id, instrument_id, dataset_id, rights_ref, interval, start_at, trading_date, adjustment, open, high, low, close, volume, retrieved_at | UQ(instrument,dataset,interval,start_at,adjustment); IX instrument/interval/start desc; low ≤ O/C ≤ high, volume ≥0, coherent session |
+| `corporate_actions` | id, instrument_id, dataset_id, source_event_id, action_type, ex_date, effective_date, amount/ratio, currency, status | UQ(dataset,source_event_id); check applicable fields by type; revisions/corrections preserve lineage |
+| `filings` | id, issuer_id, dataset_id, source_filing_id, form, title, period_end, published_at, source_url, revision/status, rights_ref | UQ(dataset,source_filing_id); IX issuer/published_at desc; original and amendment distinguishable |
+| `financial_facts` | id, issuer_id, filing_id, concept, canonical metric mapping, unit, currency, period_start nullable, period_end, fiscal_year/quarter, dimensional_context, value, published_at, revision, source_ref | unique source fact identity including dimensions/unit/period; IX issuer/concept/period/publication; preserve source fact and restatement rather than overwrite |
+| `metric_snapshots` | id, issuer_id, instrument_id nullable, metric_code, period key, as_of, formula_version, value, unit, currency, status/reason, input_lineage, rights_ref | logical unique metric+subject+period+as_of+formula version, handle NULLs explicitly; IX metric/market via joins and as_of; issuer vs listing definitions consistent |
+
+Issuer facts shared across listings; price, volume and market cap depend on listing/feed context. Do not double-count issuers in sector aggregation without defining universe. Model index series only if supported by authorized feed; no synthetic index claimed as official index. Exact issuer/listing relationship and index reference representation are to be frozen in M2.
+
+### 5.4 ER diagram — content and events
+
+```mermaid
+erDiagram
+    DATASETS ||--o{ NEWS : source
+    NEWS ||--o{ NEWS_INSTRUMENTS : relates_to
+    INSTRUMENTS ||--o{ NEWS_INSTRUMENTS : mentioned_in
+    DATASETS ||--o{ EVENTS : source
+    ISSUERS o|--o{ EVENTS : associated_with
+    INSTRUMENTS o|--o{ EVENTS : listed_context
+```
+
+| Entity | Minimum logical fields | Invariants / index / lifecycle |
+|---|---|---|
+| `news` | id, dataset_id, source_article_id nullable, canonical_url, headline, publisher, allowed_excerpt, published_at, retrieved_at, rights_ref | UQ(dataset,source_article_id) when present; canonical URL dedupe; preserve publisher; IX published desc |
+| `news_instruments` | news_id, instrument_id, association_basis | composite PK; only validated associations; avoid invented tagging |
+| `events` | id, dataset_id, source_event_id, issuer_id nullable, instrument_id nullable, market context, kind, starts_at/date, date_precision, status, published_at, source_url, rights_ref | UQ(dataset,source_event_id); IX starts/status and issuer; confirmed/estimated/cancelled; market-level events may have no issuer |
+
+Reports reuse `filings` or a compatible typed document metadata relation for permitted investor presentations; do not download all files automatically. Calendar references exchange-local date, time precision and timezone. Economic datasets follow permission and release timing per series; no implication that all macro series are freely redistributable.
+
+### 5.5 ER diagram — AI and files
+
+```mermaid
+erDiagram
+    USERS ||--o{ CONVERSATIONS : owns
+    USERS ||--o{ FILES : uploads
+    CONVERSATIONS ||--o{ MESSAGES : contains
+    CONVERSATIONS o|--o{ FILES : scopes
+    MESSAGES o|--o{ MESSAGES : parent_of
+    MESSAGES ||--o{ MESSAGE_ATTACHMENTS : carries
+    FILES o|--o{ MESSAGE_ATTACHMENTS : references
+    MESSAGES ||--o{ CITATIONS : cites
+    CONVERSATIONS ||--o{ AI_RUNS : executes
+    MESSAGES ||--o{ AI_RUNS : initiates
+    AI_RUNS ||--o{ TOOL_RUNS : invokes
+    USERS ||--o{ USAGE_COUNTERS : consumes
+```
+
+| Entity | Minimum logical fields | Invariants / index / lifecycle |
+|---|---|---|
+| `files` | id, owner_id, conversation_id nullable, scope, original_name, storage_key, mime, size_bytes, digest, processing_status, privacy_class, retention_deadline, library_flag, deleted_at | UQ storage_key; IX owner/status/expiry; chat-only scoped to owned chat; no public URL; no cross-user hash lookup |
+| `conversations` | id, owner_id, title, bounded_context_summary, created_at, updated_at, deleted_at | IX owner/updated desc; summary is context, not financial evidence |
+| `messages` | id, conversation_id, parent_id nullable, role, content, validated_blocks, status, model_label nullable, created_at, request_id | IX conversation/created/id; parent belongs to same conversation; edit/regenerate new lineage, no silent mutation of historical messages |
+| `message_attachments` | id, message_id, kind, file_id nullable, typed reference, context metadata | exactly one allowed target; owner and rights checked at attach and use; no portfolio kind |
+| `citations` | id, message_id, evidence_id/ref, source_kind, source_url nullable, page/section/span nullable, observed_at, rights_ref | citation refers to actual run evidence or verified document page; no generated fictitious URL |
+| `ai_runs` | id, owner_id, conversation_id, user_message_id, assistant_message_id nullable, idempotency_key, status, model, started_at, ended_at, usage, safe_error_code, cancel_requested_at | UQ(owner,operation/idempotency key); one active run/user proposed; IX owner/status; parent message/chat ownership matches |
+| `tool_runs` | id, ai_run_id, tool_name, execution_index, status, duration, safe_error_code, evidence references | UQ(run,execution_index); bounded sanitized telemetry, no raw private prompts in diagnostic logs |
+| `usage_counters` | owner_id or provider scope, resource_kind, window_start, consumed, reserved, limit snapshot | UQ(scope,kind,window); atomic reserve/release; provider counters global; no quota reset by reconnect |
+
+A small durable event buffer is optional if required for SSE replay; default to persisted run status + final/partial message and supported reconnect behavior. No embeddings, chunks-for-search or semantic file index. Document page maps are processing artifacts for explicit attachments, not retrieval infrastructure. Do not assume provider file retention/deletion support before testing.
+
+### 5.6 ER diagram — operations
+
+```mermaid
+erDiagram
+    JOBS ||--o{ JOB_ATTEMPTS : attempts
+    USERS o|--o{ AUDIT_EVENTS : actor
+    USERS o|--o{ FEEDBACK : submits
+    NOTIFICATIONS ||--o{ NOTIFICATION_DELIVERIES : delivery
+```
+
+| Entity | Minimum logical fields | Invariants / index / lifecycle |
+|---|---|---|
+| `jobs` | M1A `job_key`, `kind`, `payload_version`, `payload`, `state`, `run_at`, `lease_until`, `attempts` | `job_key` text PK, JSONB payload, B-tree on state/run_at, checked nonnegative attempts, state pending/running/succeeded/failed. See the M2 decision for dedupe and lease fencing. |
+| `job_attempts` | id, job_id, attempt_no, started_at, ended_at, result, safe_error | UQ(job,attempt_no); bounded retention |
+| `audit_events` | id, actor_id nullable, action, target_kind/id, reason, timestamp, request_id, sanitized metadata | append-only application access; IX timestamp/actor; minimal evidence; no sensitive content |
+| `feedback` | id, owner_id nullable, category, bounded text, status, created_at | restrict visibility to authorized operators; sanitize output, rate-limit |
+| `notification_deliveries` | id, notification_id, channel, idempotency_key, status, attempted_at, provider_ref nullable, error_code | UQ(notification,channel); external retry semantics; no duplicate inbox event |
+
+Alembic `0001_foundation` creates jobs storage and the version table. All other ER entities are logical. The scheduling protocol, lease token, retry metadata, cancellation state and attempt history require concrete M2 contracts and a later revision if needed. Use the existing key, names and constraints where compatible. Add a table such as `feedback`, `trading_sessions` or `notification_deliveries` only when its phase needs an independent relation.
+
+### 5.7 Transactions, deletion and indexing strategy
+
+- Enforce cross-user relationships at service boundary and with composite keys where useful. For nested resources, query by ID **and** parent owner; test reads, writes, downloads, AI reuse and deletion. Optional RLS is defense in depth, not required now.
+- Atomic units: registration+token creation, token consume+session revocation, watchlist add, chat message+run+quota reservation, validated ingestion+derived job enqueue, alert event+notification+delivery job. External I/O after commit; retry safely.
+- Foreign-key deletes: owned leaf rows may cascade after explicit deletion; shared market records normally restrict/soft-retire to preserve provenance. Financial history and amended facts are versioned. Rights revocation immediately blocks use and schedules licensed-retention cleanup.
+- Index query paths from actual workload. Start with B-tree and compound keys; ordinary PostgreSQL text search for names/library where needed. Use query plans for screeners; do not introduce partitioning, materialized views or dedicated time-series DB before evidence. Consider derived latest snapshot views only if measured query cost justifies them.
+- Use separate synthetic fixture DB or unequivocal demo dataset namespace and server guards. Production never resolves synthetic quotes for actual securities as real observations. Migrations must work on an empty V2 database, repeat upgrade and schema drift check. Destructive migration requires reviewed backup, recovery and approval.
+
+## 6. REST API design
+
+### 6.1 Shared contracts
+
+Base path `/api/v1`; preserve actual M1A health paths and envelope after inspection. FastAPI Pydantic models generate OpenAPI; frontend uses generated types or contract-tested DTOs (M1D). Do not manually maintain a second independent full OpenAPI file. All endpoint paths below are relative to base. Access codes: P = public only if authorized; U = authenticated owner; A = explicitly authorized admin; S = internal worker/scheduler, not public route. Private responses `Cache-Control: no-store`. Public cache only under rights. Request IDs propagated end to end. Exact numeric fields decimal strings; UTC ISO-8601 timestamps; trading dates local to exchange; UUID resource IDs.
+
+| Concern | Contract |
+|---|---|
+| Success | M1A returns typed JSON route bodies without a shared success wrapper. Later endpoints use 200 read/update, 201 create, 202 accepted asynchronous work or 204 delete as appropriate. |
+| Errors | M1A returns `code`, safe `message`, `request_id` and optional `field_errors` as an object of string keys and values. A matching `X-Request-ID` header comes from the server. Define specific codes by phase. `retry_after` remains a proposed optional addition. |
+| Status | 400 malformed, 401 unauthenticated, 403 denied, 404 missing/hidden owned resource, 409 conflict, 413 file/request too large, 422 invalid input, 429 quota, 503 dependency unavailable |
+| Pagination | cursor + limit (25 default, 100 max proposed), deterministic sort + ID tie-break; bind cursor to filters and owner; reject malformed cursor |
+| Retries | `Idempotency-Key` for retriable create/send; scope to owner/operation, compare request fingerprint, conflict if reused for different input; expiry per approved retention |
+| Validation | Field/operator enums, bounded lengths/ranges, allowlisted filters, strict content type, reject unexpected or invalid values; parameterized queries |
+| Capability failure | Explicit stable reason (`rights_unverified`, `quota_exhausted`, `coverage_unavailable`, `privacy_gate`, etc.); no invented values or paid fallback |
+
+Observed readiness error shape (illustrative request ID):
+
+```json
+{
+  "code": "not_ready",
+  "message": "The service is not ready.",
+  "request_id": "example-request-id"
+}
+```
+
+Partial public pages may return 200 with per-section status/reason rather than fail every section. A quote can return `price: null`, `freshness: unavailable` and a reason when the instrument is known but data is not available; transport failures use the appropriate HTTP error. Do not confuse an empty screener with unavailable data.
+
+### 6.2 Endpoint catalog — foundation and identity (M1)
+
+| Method/path | Access | Input → result / behavior |
+|---|---|---|
+| GET `/health/live` | P/limited | M1A 200 `{"status":"ok"}` independent of PostgreSQL. Also available outside the versioned prefix for probes. |
+| GET `/health/ready` | P/limited | M1A checks PostgreSQL connectivity and Alembic heads under a timeout. Returns 200 `{"status":"ready"}` or 503 `not_ready`. Also available outside the versioned prefix. |
+| GET `/capabilities` | P | M1A reports synthetic mode and disabled US, IN, AI, native grounding and private-document AI. Broader dataset and channel capability contracts are incremental. |
+| POST `/auth/register` | P | email, password, name → pending account/session per approved policy, verification workflow |
+| POST `/auth/login` | P | credentials → secure opaque cookie; generic credential errors |
+| POST `/auth/logout`, `/auth/logout-all` | U | CSRF, revoke session(s), expire cookie |
+| POST `/auth/verify`, `/auth/resend-verification` | P/U | one-use token or generic resend request, rate limited |
+| POST `/auth/forgot`, `/auth/reset` | P | generic acknowledgement; reset token + password → consume, update hash, revoke sessions |
+| GET `/auth/google/start`, `/auth/google/callback` | P | code/state/PKCE/nonce flow, safe return path; enable only after setup verified |
+| GET/PATCH `/me` | U | profile/preferences and approved updates |
+| POST `/me/password` | U | current password or approved reauth, new password, revoke affected sessions (proposed path) |
+| GET `/me/sessions`, DELETE `/me/sessions/{id}` | U | owned session list/revoke, no token hashes |
+| DELETE `/me` | U | reauth + confirm → revoke access and schedule purge |
+
+The health and capability routes are implemented. Account paths in the table are proposed for M1C. M1A FastAPI serves local `/docs` and `/openapi.json` directly, while the browser rewrite covers `/api/v1`. Routine validation errors use a safe request-scope field map. M1D confirms frontend contract generation or tests, query cache isolation and correlation. M1C freezes unverified account restrictions and the session DTO and requires live delivery evidence separately from local fixtures.
+
+### 6.3 Endpoint catalog — market/research (M2–M4)
+
+| Method/path | Access | Input → result / behavior |
+|---|---|---|
+| GET `/markets` | P | enabled and gated market descriptors, coverage, local status |
+| GET `/home`, `/markets/{id}/overview` | P | market filter → indices, movers, active, sectors, concise news, timestamps and partial states |
+| GET `/instruments` | P | q, exchange, market, sector, cursor, sort → directory and suggestions; aliases disambiguated |
+| GET `/instruments/{id}` | P | listing + issuer identity, currency, supported capabilities |
+| GET `/instruments/{id}/quote` | P | current authorized compatible observation or unavailable |
+| GET `/instruments/{id}/candles` | P | interval, from/to or range, adjustment → ordered bars, gaps, source and limits |
+| GET `/companies/{id}/financials` | P | statement kind, annual/quarterly/TTM, periods → rows, reporting unit/currency, source and revisions |
+| GET `/companies/{id}/metrics` | P | codes, period, listing context → values, definitions, reasons, provenance |
+| GET `/companies/{id}/actions`, `/reports`, `/news` | P | issuer/listing-aware associated records; clarify scoped vs global paths in OpenAPI |
+| GET `/metrics/definitions` | P | metric codes, units, formula version, meaning, availability requirements |
+| POST `/research/compare` | P | 2–5 unique instrument IDs, metrics, period → aligned values, warnings, series |
+| POST `/research/screen` | P | market, typed filters, sort, columns, cursor → results + universe/as-of/null policy |
+| POST `/calculators/{kind}` | P | validated calculator inputs/assumptions → deterministic result, units and warnings |
+
+`/companies/{id}` detail metadata may be added as a thin read DTO if needed by the approved screens; do not duplicate instrument and issuer business logic. Guests only see rights-approved public data; private watchlist-dependent variants require U and no-store. Search results open canonical listing context, not first ticker match. News/report routes above are under the company prefix; global collections in §6.4.
+
+Proposed quote response (explicitly synthetic fixture):
+
+```json
+{
+  "instrument_id": "00000000-0000-4000-8000-000000000001",
+  "price": "182.45000000",
+  "currency": "USD",
+  "source_id": "demo",
+  "feed_scope": "synthetic",
+  "as_of": "2026-12-09T21:00:00Z",
+  "retrieved_at": "2026-12-09T21:10:00Z",
+  "trading_date": "2026-12-09",
+  "freshness": "eod",
+  "delay_seconds": null,
+  "is_demo": true,
+  "availability": "available"
+}
+```
+
+For unavailable, `price: null`, `availability: unavailable`, `freshness: unavailable`, `reason` set. `live` means source entitlement and timestamp age justify real-time, not merely frequent polling. Stale includes previous freshness and original timestamp. Quote, chart and change calculation must use compatible feed and adjustment basis. Candle DTO includes interval, adjustment, source, completeness, ordered OHLCV bars; return explicit gaps, not interpolated market observations. Use server-capped point counts and reject unsupported intervals.
+
+Proposed screen request:
+
+```json
+{
+  "market": "US",
+  "filters": [{"field": "revenue_growth_yoy", "op": "gte", "value": "0.10"}],
+  "sort": {"field": "revenue_growth_yoy", "direction": "desc"},
+  "limit": 25,
+  "cursor": null
+}
+```
+
+Return items with instrument identity, metric cells, reporting period, `as_of`, universe size/description, excluded-missing count where calculable, `next_cursor` and warnings. All ratio units documented as fractions or percentage points; here 0.10 = 10%. Comparison cells use `value`, `unit`, `currency`, `period_end`, `published_at`, `source_refs`, `status`, `reason`. Comparison must not sum/report mismatched fiscal data or currencies as comparable. Natural-language screening invokes exactly this validated contract and shows filters for user review.
+
+### 6.4 Endpoint catalog — user research, news, operations (M4–M7)
+
+| Method/path | Access | Contract |
+|---|---|---|
+| GET/POST `/watchlists` | U | list or create name |
+| GET/PATCH/DELETE `/watchlists/{id}` | U | owned list, update name, confirm deletion in UI |
+| POST `/watchlists/{id}/items` | U | instrument_id → idempotent membership |
+| PATCH/DELETE `/watchlists/{id}/items/{instrument_id}` | U | note/sort or remove; owner check via parent |
+| GET `/news`, `/reports`, `/events` | P/U | market/issuer/date filters; owned watchlist filter requires U; authorized metadata only |
+| GET/POST `/alerts` | U | typed price/percentage/event rule; supported freshness only |
+| PATCH/DELETE `/alerts/{id}` | U | update/pause/delete owned rule |
+| GET `/notifications`, PATCH `/notifications/{id}` | U | inbox paging/read state; preference through account settings |
+| GET/POST `/library` | U | list by kind/title/metadata or save validated reference/query/note |
+| GET/PATCH/DELETE `/library/{id}` | U | owned details, rename/update/delete |
+| POST `/feedback` | P/U per policy | bounded category and text, rate limit; admin sanitization |
+| GET `/admin/jobs`, `/admin/providers`, `/admin/usage`, `/admin/health` | A | redacted operational summaries and paging (proposed paths) |
+| POST `/admin/jobs/{id}/retry` | A | permitted failed job only; audited, idempotent, quota-aware |
+
+Admin user/feedback/configuration operations are limited to approved M7 needs; define actual endpoints and strong auth before exposing them. No generic SQL console, raw private-chat browser or arbitrary job payload endpoint.
+
+### 6.5 Endpoint catalog — AI and attachments (M6)
+
+| Method/path | Access | Contract |
+|---|---|---|
+| POST `/files` | U | multipart approved format, scope and optional conversation → accepted file ID/status; gate sensitive use |
+| GET `/files/{id}` | U | owned metadata/status and safe error reason |
+| GET `/files/{id}/download` | U | owner and rights checked; short-lived link or streamed content |
+| DELETE `/files/{id}` | U | revoke access, schedule cleanup, invalidate references |
+| GET/POST `/conversations` | U | history list/create chat; paging |
+| GET/PATCH/DELETE `/conversations/{id}` | U | owned metadata/rename/delete |
+| GET `/conversations/{id}/messages` | U | paged messages, lineage and states |
+| POST `/conversations/{id}/messages` | U | text, attachments, context, idempotency key → accepted user message/run IDs |
+| GET `/ai/runs/{id}/stream` | U | authenticated SSE; only the run owner |
+| GET `/ai/runs/{id}` | U | persisted status/result/reconnect fallback (proposed path) |
+| POST `/ai/runs/{id}/cancel` | U | mark cancellation; terminal status idempotently returned |
+| POST `/messages/{id}/edit`, `/messages/{id}/regenerate` | U | new lineage/run, validate ownership, scope and quotas |
+
+Example send (opaque IDs illustrative):
+
+```json
+{
+  "text": "Explain this company's revenue growth and the attached report.",
+  "context": [{"kind": "company", "id": "00000000-0000-4000-8000-000000000002"}],
+  "attachments": [{"kind": "file", "id": "00000000-0000-4000-8000-000000000003"}]
+}
+```
+
+Response (202): `message_id`, `run_id`, `status`, `stream_url` (same-origin relative path). Unknown or forbidden attachment fails before provider call. Do not accept a user ID, model instructions, arbitrary tool name, arbitrary external URL or provider key as trusted request metadata. Files and web-grounding capabilities remain gated under M0B findings.
+
+## 7. Identity, authorization and account flows (M1C)
+
+### 7.1 Access model
+
+The proposed access model allows guests to browse authorized public research after owner approval and source clearance. Private features require a valid session and ownership. Admin role assignment is out-of-band and audited, with strong authentication required before admin activation. Decide unverified account access in M1C. Check account status and session validity server-side on each private operation. OAuth sign-in only establishes identity.
+
+Use Argon2id password hashing with parameters selected and benchmarked during M1C. Generate cryptographically random opaque session tokens, store hashes only, compare safely; production cookie `__Host-` prefix where supported, HttpOnly, Secure, SameSite=Lax, Path=/, no Domain. Local development cookie exception is explicitly environment-limited. Proposed idle expiry 7 days and absolute expiry 30 days. Throttle last-seen updates to avoid write amplification without extending absolute lifetime. Rotate sessions on login and privilege changes. No JWT fallback, browser token storage or untrusted user ID headers.
+
+For unsafe cookie-authenticated requests validate allowed Origin and a server-bound CSRF token; reject missing/unexpected origins under the browser policy. SameSite is defense in depth. Validate safe relative post-login redirects; never redirect to arbitrary external URLs. For OAuth callback, use verified one-time state and provider-specific PKCE/nonce, exact redirect URI and validated issuer/audience/subject. Require explicit secure linking when an existing email matches; never silently take over an existing password account.
+
+### 7.2 Registration, verification and login sequence
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant F as Next.js
+    participant A as Identity service
+    participant D as PostgreSQL
+    participant W as Worker/email
+    U->>F: Submit registration
+    F->>A: POST register
+    A->>A: Normalize and validate, hash password
+    A->>D: Create account + hashed verification token + email job
+    D-->>A: Commit
+    A-->>F: Pending/verification state
+    W->>D: Lease email job
+    W-->>U: Verification link (if configured)
+    U->>F: Open verification flow
+    F->>A: POST verify token
+    A->>D: Atomically consume valid token and mark verified
+    U->>F: Sign in
+    F->>A: POST login
+    A->>D: Verify credential and create hashed session
+    A-->>F: Set-Cookie + safe profile/status
+    F-->>U: Home or safe intended destination
+```
+
+The diagram illustrates a durable email option for M1C review. Generate verification and reset tokens with secure randomness and store only digests in account-token records. If delivery is queued, approve protected, short-lived delivery material outside generic jobs payloads, or another reviewed design. The simpler first option is a bounded post-commit send with explicit retry/resend and generic responses. Proposed TTLs are 24 hours for verification and 30 minutes for reset. Throttle requests by identity/IP with privacy-conscious keys. Reset consumes the token, updates the hash, revokes sessions and invalidates outstanding reset tokens transactionally. Decide whether to sign in after reset in M1C. Account deletion requires reauthentication, confirmation, immediate access revocation and queued purge. Keep V1 data and backup isolated.
+
+### 7.3 Authorization matrix
+
+| Resource/action | Guest | Authenticated USER | ADMIN |
+|---|---|---|---|
+| Permitted market/company/news reads | Conditional on approved public policy and rights | Conditional on rights | Conditional on rights |
+| Save/research/watchlist/alert | No | Own only | Own only through normal UI |
+| Conversations, file upload/download | No | Own only; privacy/capability gate | Own only by default; no global content access |
+| Account/session management | Limited auth flows | Own only | Own; limited audited account administration |
+| Operational jobs, provider permissions, quota | No | No | Explicit administrative permission |
+| Change role, arbitrary SQL, send orders | No | No | Not ordinary app operations |
+
+Authorization failures for another user's resource return the same missing/hidden response as nonexistent IDs where appropriate. Test two-account scenarios including nested child IDs, reused file links, AI tools and forged references. Admin role does not bypass data source rights or AI privacy gates.
+
+## 8. Financial data engine (M2)
+
+### 8.1 Provider capabilities and permission policy
+
+Use an API-first hybrid: official structured sources when permitted; authorized free price/history feeds; permitted document extraction/RSS. One provider per supported dataset initially, plus at most an authorized compatible fallback if demonstrated need. No assumption of production access from a free API key. Keep the source register in reviewed project documentation plus dataset permission metadata used by runtime.
+
+| Dataset | Candidate / acquisition | Release gate |
+|---|---|---|
+| US issuer identity, filings and facts | SEC EDGAR official JSON/XBRL/filings | M0B structured endpoint 403; verify official access, terms, sample facts, mapping and provenance without bypassing restrictions |
+| US recent and historical equity prices | Free market API candidates from TRD; HF Data Library/IEX historical candidate | No verified public display source at M0B; separately confirm feed scope, retention, attribution, derived use, AI and export |
+| India issuer and financial statements | Permitted issuer/official reports and structured datasets | Five issuer disclosures reviewed in M0B; does not establish complete machine-readable fundamentals coverage |
+| India prices/history | Authorized free source only | Unresolved public display rights; no restricted exchange/broker scraping |
+| Index/sector/market movers | Authorized index data and internal calculations over covered universe | Never imply full exchange market or official sector indices from incomplete samples |
+| Corporate actions | Authorized event/price provider or issuer disclosures | Validate splits/dividends, dates, units, completeness and license |
+| News/filings/events | Permitted RSS, official announcements, calendars | Excerpts/link/summary/AI rights checked separately; no unrestricted copying |
+| Economic data | Official sources, FRED/RBI/World Bank candidates | M0B reported some feed/API success; confirm each dataset rights, timing and units |
+| Demo | Synthetic fixtures | Explicit demo namespace/labels, local or approved public demonstration only |
+
+Permission checks are per dataset **and operation**: internal development/testing, fetch, retain/cache, public display, private display, derived calculation, export, AI processing/transfer, document preview/download, attribution. An UNKNOWN, DENIED, expired or missing right denies that operation. Runtime authorization is independent of source connectivity. Store rights evidence reference, version, reviewer, expiry, allowed markets/coverage, retention, rate limits and usage scope. Respect provider terms even on fallback or cached values. Revocation disables read/tool use immediately; purge or quarantine affected material as required. Derived metrics inherit relevant restrictions from inputs; calculations do not automatically free data from restrictions.
+
+### 8.2 Adapter contract (illustrative Python interface)
+
+```python
+from typing import Protocol
+
+class MarketDataProvider(Protocol):
+    async def capabilities(self) -> ProviderCapabilities: ...
+    async def get_quote(self, request: QuoteRequest) -> SourceResult[Quote]: ...
+    async def get_candles(self, request: CandleRequest) -> SourceResult[CandleSeries]: ...
+
+class FilingProvider(Protocol):
+    async def list_filings(self, request: FilingRequest) -> SourceResult[FilingPage]: ...
+    async def get_facts(self, request: FactRequest) -> SourceResult[FactBatch]: ...
+```
+
+Types are conceptual placeholders for Pydantic/domain models; not runnable code. Implement only required capabilities, not a large universal provider base. `SourceResult` includes status, normalized value, provider/dataset IDs, source reference, source timestamp, retrieval timestamp, feed scope, rights reference, availability, and sanitized errors. Other adapters cover news/events/actions/directory as necessary. Configure one HTTPX client per process lifespan with bounded connections/timeouts. Use per-provider admission control, no unlimited automatic retries. Never accept arbitrary user URLs as provider endpoints.
+
+### 8.3 Ingestion and quote resolution sequence
+
+```mermaid
+sequenceDiagram
+    participant C as Research UI or AI tool
+    participant S as Research service
+    participant R as Rights and quota policy
+    participant D as PostgreSQL
+    participant W as Worker/provider adapter
+    participant P as Authorized source
+    C->>S: Read quote or historical data
+    S->>R: Check operation, coverage, active rights
+    alt Rights unavailable
+        R-->>S: Denied/unknown
+        S-->>C: Unavailable with reason
+    else Rights allowed
+        S->>D: Find compatible valid observation
+        alt Fresh authorized observation
+            D-->>S: Value with provenance
+            S-->>C: Return value and freshness
+        else Cache missing or stale
+            S->>R: Check quota and fetch permission
+            S->>D: Deduplicate refresh job when permitted
+            S-->>C: Permitted stale value or unavailable/pending
+            W->>D: Lease refresh job
+            W->>R: Recheck permission and reserve quota
+            W->>P: Bounded request if allowed
+            P-->>W: Source result
+            W->>W: Validate identity, times, units and quality
+            W->>D: Upsert observation + enqueue dependent calculations
+        end
+    end
+```
+
+Default read flow uses prepared data, deduplicated refresh and graceful partial states. A bounded on-demand request may be used if approved and quotas permit; never block all dashboard panels on one provider. Resolve in order: compatible fresh permitted cache; authorized primary; authorized compatible secondary; permitted last known value clearly labeled; unavailable. Treat freshness and source semantics separately: venue-only quote is not interchangeable with consolidated quote, and adjusted historical prices are not raw current prices. Reject future/impossible timestamps, unexpected currencies, inconsistent identity and obvious invalid OHLCV. Store permitted source references even if raw payload retention is forbidden. Normalize before writes; quarantine invalid observations with redacted reason.
+
+### 8.4 Refresh policy and scaling envelope
+
+| Data | Initial proposed refresh | Behavior |
+|---|---|---|
+| EOD quotes/candles | After latest completed session and provider publication | Exchange schedule/timezone aware, retry if not published; no mandatory live feed |
+| Recent quote | On demand or shared scheduled interval only if authorized/quota allows | Cache across permitted users; accurate feed and timestamp label |
+| Historical candles | Incremental daily after authorized initial backfill | Validate coverage/gaps, no repeated full download |
+| Filings/facts | Daily check or official update | Preserve revisions; enqueue dependent calculations |
+| Ratios/indicators | When accepted input changes | Formula version and lineage |
+| News | 30 min candidate | Adjust to source freshness, quotas and usage rights |
+| Events/actions | Daily or reliable event signal | Cancelled/estimated status and revisions |
+| Catalog/profile/calendar | Weekly profile; calendar updates as required | Symbol history, delisting, holidays and DST |
+
+Initial capacity scenario, not final coverage: 100 symbols × 252 trading days × 5 years ≈126,000 daily rows; once-daily requests ≈100 per session if one symbol per request; five-minute polling over 390 minutes ≈7,800 requests. Actual free allowances, per-endpoint credit weights, market hours, history depth and batch policy must be measured. Reserve proposed 20% provider budget for retries/essential requests; stop backfill early. Prioritize active covered instruments, not every listed company. Shared data storage/caching only where allowed. Use one database and indexed queries initially, not a time-series cluster.
+
+### 8.5 Price freshness and user-visible states
+
+| State | Meaning and UI label |
+|---|---|
+| live | Actual entitled real-time source and acceptable observation age; source/feed scope disclosed |
+| delayed | Source's verified delay; display delay and as-of time |
+| eod | Latest completed session close; show trading date, not generic yesterday |
+| stale | Last valid permitted observation outside freshness requirement; show original time and stale reason |
+| unavailable | No allowed valid observation; null, actionable explanation |
+| demo | Independent explicit flag/namespace, never a real market observation |
+
+Market session status derives from verified trading calendar, including holidays and half-days. No live badge solely because a page polls. Quotas, provider outage or rights failure do not substitute synthetic values. Compare/rank only compatible observations, show coverage and timestamp for every section.
+
+## 9. Financial calculation and research services (M2–M4)
+
+### 9.1 Normalization and period model
+
+Keep raw reported value, unit, currency, period start/end, filing publication time, dimensional context and revision where retention permits. Map to canonical concept using explicit issuer/tag mappings; distinguish consolidated from segment facts. Report annual, standalone quarterly and TTM only when compatible. Never sum cumulative year-to-date cash flows as standalone quarters; derive standalone intervals only from compatible cumulative facts with evidence. Balance sheet values are point-in-time. Respect fiscal calendars and amended filings; for historical as-of queries use only facts published by that time. Distinguish reported vs derived metrics.
+
+### 9.2 Calculation registry
+
+| Metric / function | Core rule | Invalid/missing handling |
+|---|---|---|
+| Change / price return | `(latest - comparable_close) / comparable_close`; `P1/P0 - 1` | No valid positive denominator or incompatible basis → unavailable |
+| Total return | Appropriate split/dividend-adjusted series or explicitly reconstructed method | Never label raw price return total return |
+| CAGR | `(end/start)^(1/years) - 1` | Positive endpoints and duration required |
+| P/E | Comparable listing price / TTM EPS | Nonpositive EPS or missing basis → not meaningful |
+| P/B, P/S | Market cap / equity or TTM revenue | Appropriate shares/currency and compatible period; nonpositive denominator flagged |
+| EV/EBITDA | Documented enterprise-value components / compatible EBITDA | No invented minority interest/debt; unavailable if required components missing |
+| Margins | Applicable gross/operating/net profit / revenue | Compatible units/period; revenue denominator >0 |
+| ROE/ROA | Net income / average compatible equity/assets | Explicit average convention and denominator validation |
+| ROIC | NOPAT / average invested capital | Document tax and invested-capital definitions; sector caveats |
+| Growth / leverage | YoY equivalent fiscal intervals; debt/equity, current ratio, interest coverage | Flag negative bases, zero denominators, sector noncomparability |
+| Dividend yield / payout | Eligible trailing cash dividends / comparable price; dividends / earnings | Split-adjust per-share data, mark missing/nonmeaningful |
+| Indicators | SMA, EMA, Wilder RSI, MACD, Bollinger; fixed documented windows and adjustment basis | Warmup or gaps → null; no synthetic smoothing to hide data gaps |
+| Essential calculators | Compound interest, CAGR, SIP, basic investment return; XIRR if validated; dividend-return where useful | Explicit cash-flow timing, rates/units and assumptions; XIRR no/multiple roots handled |
+
+No DCF, margin-of-safety or complex scenario model by default; PRD CAL-01/02 defer unless separately approved. Use Decimal for exact money and rounding only at presentation; numerical algorithms (XIRR, time-series) may use suitable finite precision with tested tolerance and explicit conversions. Document rounding, annualization and formula versions. Each metric snapshot carries source inputs, `as_of`, unit, status/reason, and formula version. Version changes trigger controlled recalculation, not silent history rewrite.
+
+### 9.3 Research query design
+
+- Home composes independent read DTOs for indices, movers, sectors, news and optional signed-in quick links. One failed section does not erase others. Market movers rank only covered compatible universe; most active requires valid volume. Heatmap/breadth is conditional SHOULD.
+- Search normalizes ticker/name and alias; exact matches first, then prefix/fuzzy ordinary text search if needed. Use market/exchange filter and stable IDs. Never resolve ambiguous tickers silently. Recent views may remain local non-sensitive state or use approved user storage if necessary; no new telemetry subsystem.
+- Company pages expose concise overview first, then financials, analysis and reports/news. Source/time/units and metric definitions visible. Missing price does not prevent research from authorized filings. Corporate actions/ownership/peers are shown only when actually supported.
+- Screener allowlists fields, operations and sort columns; bounded count (proposed 10 filters), query timeout, deterministic cursor. Null metrics excluded or clearly disclosed, not zero. Query normalized snapshots and compatible periods; AI converts intent into validated filters, never SQL.
+- Compare 2–5 distinct supported instruments; align periods when possible and disclose mismatch. Keep currencies in original units or convert only with an authorized timestamped FX source and explain conversion. Historical percentage comparisons require compatible adjustment and time window.
+- Golden data tests: splits, dividends, revised filings, different fiscal years, negative earnings, missing periods, zero denominator, leap dates, DST, delisting, extreme numbers, XIRR and insufficient indicator warmup. Review data rights before derived metric display/export.
+
+## 10. Watchlists, news, events, alerts and library (M4–M7)
+
+Watchlist membership is idempotent (unique list/instrument); owner scopes every operation. Store notes and sort order, not positions or costs. Compose quote and news through shared read services; do not launch one provider request per row/user. Deleting a list invalidates saved references without destroying unrelated saved research. AI watchlist context is explicit, read-only and limited to a configured number of instruments.
+
+News ingestion stores only allowed metadata/excerpts. Deduplicate canonical URL/provider ID, use normalized headline/date as secondary candidate rather than blindly merging distinct stories. Preserve publisher/time and original link. Link companies via validated identifiers; avoid model-only entity mapping without verification. Reports are cataloged by issuer/form/period/published date; preview/download/AI attachment rights checked independently. Events retain confirmed/estimated/cancelled status and date precision; revisions replace active projection while preserving source evidence as needed.
+
+### 10.1 Alert evaluation sequence
+
+```mermaid
+sequenceDiagram
+    participant J as Ingestion/job handler
+    participant A as Alert service
+    participant D as PostgreSQL
+    participant E as Email delivery worker
+    J->>A: New valid authorized observation
+    A->>D: Load enabled rules and last comparable observation
+    A->>A: Check crossing/direction, freshness, cooldown
+    alt Eligible new trigger
+        A->>D: Atomic rule update + unique notification + delivery job
+        D-->>A: Commit or already-triggered result
+        E->>D: Lease email job if channel enabled
+        E->>E: Check prefs, sender, quotas and idempotency
+        E->>D: Record delivery attempt/result
+    else Not eligible
+        A->>D: Update evaluation state without notification
+    end
+```
+
+Freeze crossing semantics (threshold from below/above; percentage relative to stated period/reference) and first-observation behavior in M5. A rule creation must not silently trigger based on stale/synthetic data in real mode. Event key derived from rule/version and accepted observation/event; unique constraint prevents duplicate inbox effects. Email is optional when configured and authorized; at-least-once delivery requires provider idempotency if available, otherwise disclose uncertain delivery and avoid uncontrolled retries. In-app notification is durable. Alert monitoring interval is data update frequency, not instant. No push or portfolio alerts.
+
+Library saves typed references, versioned screener/comparison inputs, user-authored notes, allowed AI responses and explicitly saved files. Ordinary title/metadata/text search only; no embeddings. Recheck source rights and owner each time a saved item is opened/exported or attached. Chat-only file scope cannot become reusable without explicit save action. Missing/deleted references show an unavailable reason and recovery action. Save AI outputs only under permitted evidence/retention rights.
+
+## 11. AI architecture without RAG (M6)
+
+### 11.1 Components
+
+```mermaid
+flowchart TB
+    UI[FinFetch AI composer and contextual Ask AI] --> Orchestrator[Run coordinator]
+    Orchestrator --> Guard[Ownership, rights, privacy and quota gates]
+    Guard --> Context[Recent turns, bounded summary and explicit attachments]
+    Context --> Model[Gemini adapter]
+    Model -->|native tool request| Tools[Validated read-only tool registry]
+    Tools --> Guard
+    Tools --> Research[Shared market and research services]
+    Tools --> Files[Explicit authorized file processing]
+    Research --> Evidence[Typed evidence with source references]
+    Files --> Evidence
+    Evidence --> Model
+    Model --> Validate[Response and citation validation]
+    Validate --> Persist[(Messages, runs, evidence and usage)]
+    Validate --> SSE[Safe SSE events]
+    SSE --> UI
+```
+
+No vector database, embeddings, semantic file search, retrieval index or autonomous agent. Use the current Gemini SDK/provider abstraction; verified model ID and quotas set in config. Native function calling is controlled orchestration, not arbitrary tool execution. Current page context and explicitly selected companies, metrics, watchlists, reports/news and files are inspectable/removable. Conversation summary helps resolve pronouns/periods; it is not authoritative market data. Refresh time-sensitive facts using permitted tools. General financial concepts may use model knowledge; numerical/current claims must come from validated evidence. Research/education scope, no personalized recommendations or price predictions.
+
+### 11.2 Tool registry and permissions
+
+| Tool | Validated input | Result and authorization |
+|---|---|---|
+| `search_instruments` | q, market, bounded limit | Supported identities, ambiguity options |
+| `get_quote` | instrument ID | Source-bearing current observation; public/AI rights checked |
+| `get_candles` | ID, interval, range, adjustment | Capped compatible bars, gaps and source |
+| `get_financials` | issuer ID, statement, period/limit | Reported facts, units and citations |
+| `get_metrics` | issuer/listing ID, codes, period | Deterministic metrics with lineage |
+| `compare_companies` | 2–5 IDs, metrics, period | Shared comparison DTO |
+| `screen_stocks` | Typed approved filter/sort schema | Bounded results and user-readable filter definition |
+| `get_watchlist` | Owned ID | Owned membership, cap symbols; never trust model-provided owner |
+| `get_news`, `get_reports`, `get_events` | Covered issuer/market/date, bounded limit | Permitted metadata/content evidence |
+| `calculate` | Allowed kind, typed inputs | Deterministic numerical result with assumptions |
+| Explicit attachment processing | Validated owned ready file and page/sheet selection | Direct text/image or deterministic spreadsheet result; privacy/rights gates |
+| Permitted web grounding | Bounded query or approved URL | GATED; only approved free source/tool; no native grounding assumption |
+
+Native tool schemas include strict enums/types; server validates resource ownership, capability, data transfer permission, quota and result bounds for every call. No arbitrary SQL, shell, Python, arbitrary URL fetch, system secrets or mutating account/watchlist tools. Same application services as REST; tool registry provides minimal read-only projections. Model cannot change permissions. Evidence IDs generated by server, not the model; stable references identify source, value, timestamp, period and allowed display. Do not store raw sensitive tool inputs in logs.
+
+### 11.3 Conversation and run lifecycle
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant F as Frontend
+    participant A as AI coordinator
+    participant D as PostgreSQL
+    participant G as Gemini
+    participant T as Validated domain tools
+    U->>F: Ask with context/attachments
+    F->>A: POST message + Idempotency-Key
+    A->>A: Authorize, validate, check gates
+    A->>D: Atomic message/run + reserve budget
+    A-->>F: 202 run ID
+    F->>A: GET owned SSE stream
+    A->>G: Bounded context and allowlisted tools
+    opt Model requests tool
+        G-->>A: Structured tool name and arguments
+        A->>T: Validate, authorize, execute
+        T-->>A: Typed evidence or unavailable
+        A->>G: Evidence result
+    end
+    G-->>A: Answer, structured blocks and suggestions
+    A->>A: Verify evidence refs and output schema
+    A-->>F: Safe stream events
+    A->>D: Persist result, terminal status and actual usage
+    A-->>F: completed / failed / cancelled
+```
+
+State machine: `queued -> running -> completed | failed | cancelled`; explicit stop sets cancellation flag and aborts model I/O when possible; a terminal state cannot be overwritten by a racing request. Persist partial content with status when appropriate, never treat a cancelled response as complete. Claim exactly one active executor for a run using DB state transition/lease; repeated stream connections observe existing run and never start another billed/request-consuming inference. A process-bound runner with persisted recovery state or dedicated worker may implement execution; choose after M6 hosted SSE tests. Reconnect uses Last-Event-ID if a bounded event buffer is supported; otherwise returns authoritative persisted status/message and a clear resume/reload path. On process death expire run lease and mark interrupted, reconcile quota; retry creates deliberate new run, not invisible repeat.
+
+Proposed TRD budgets: 6 tool calls, 3 orchestration rounds, 90 seconds overall, 1 active run per user, bounded context/input/output tokens and daily quotas. These are upper-bound candidates, not verified free-tier limits; set more conservative values based on actual model/host caps. Reserve quota atomically before start; charge provider usage even if cancellation consumes tokens. Use model abstraction only to isolate integration, not introduce paid or multi-provider fallback.
+
+Edit/resubmit and regenerate create new message/run lineage tied to selected parent, not overwrite prior conversation. Persist bounded recent turns and summary; resolve company and period in context or ask a concise clarification. Avoid carrying all files every turn; require explicit active attachments and bounded selection. Generate 3–4 relevant follow-up suggestions after appropriate answer, from context and available evidence, not speculative investment advice. Suggested prompts at page entry use known context and supported features.
+
+### 11.4 Streaming and structured answers
+
+SSE response `text/event-stream`, no-store, authenticated, heartbeats if required by host; disable proxy buffering where supported. Do not use WebSockets initially. Events use server IDs/sequences: `run_started`, `text_delta`, `tool_status`, `citation`, `structured_block`, `suggestions`, `usage`, `completed`, `failed`, `cancelled`. Persist terminal result before sending terminal event. Do not stream unverified numerical claims as established facts; buffer evidence-dependent blocks or produce validated tool-derived numerical components. If free streaming/validation constraints conflict, stream safe progress and render final validated answer. Client never executes model-generated HTML/JS. Escape Markdown and sanitize links; allowlisted structured blocks with capped rows/points and source references.
+
+```text
+id: 5
+event: structured_block
+data: {"kind":"metric","label":"Revenue growth","value":"0.12","unit":"fraction","source_refs":["ev_1"],"is_demo":true}
+
+```
+
+Example above is synthetic, not actual company data. Source references must resolve to server evidence in the same run/allowed attachment. Reject fabricated URLs, unsupported page citations or numeric claims lacking evidence. A citation card displays source name, original link, filing page/section if verifiable, currency/period and timestamp. State unavailable or uncertainty explicitly. Related questions and content blocks are validated types, never arbitrary UI markup. Copy/save/export honors provider rights; no full article or unauthorized data export.
+
+### 11.5 M0B gates and evaluation
+
+Technical tests reported success for synthetic PDF/PNG/DOCX/XLSX, streaming, tools and multi-turn. Native grounding is blocked and private-document processing remains disabled. Build capability-aware flows; do not claim these public features are ready. Free Gemini provider terms and request limits must be rechecked for all user prompts/data, not just uploads. Until appropriate terms and owner privacy policy are verified, restrict live experiments to authorized non-sensitive content; use local synthetic/mock flows for other tests. No private V1 records, secrets, sensitive documents or unnecessary personal data sent to model. M6 evaluates permitted free alternative grounding; if none exists, explicit disabled state and scope acceptance. No hidden RAG workaround.
+
+Golden evaluations: exact numeric answers against tool outputs; unsupported quote; ambiguous ticker; follow-up period/company; comparison with different currencies; natural-language filter validation; false citation; prompt injection in PDF/news; cross-user file/watchlist; quota/cancellation/reconnect; two-document question; explicit file page selection; spreadsheet calculation. Record actual pass/fail; hallucination reduction is not a guarantee of zero errors outside tests.
+
+## 12. File and document processing without semantic retrieval (M6–M7)
+
+```mermaid
+flowchart TD
+    Upload[Authenticated upload request] --> Gate[Privacy, scope and quota gate]
+    Gate -->|Denied| Reject[Clear refusal or unsupported state]
+    Gate -->|Allowed| Check[Size, signature and format validation]
+    Check --> Quarantine[Private quarantine object]
+    Quarantine --> Scan[Bounded malware/safety and parser checks]
+    Scan -->|Failed| Failed[Failed, revoke access and cleanup]
+    Scan -->|Passed| Ready[Ready file with owned metadata]
+    Ready --> Direct[Direct bounded model context or deterministic parser result]
+    Ready --> Library[Explicit save for reuse]
+    Ready --> Delete[Expiry or user deletion]
+    Library --> Delete
+    Delete --> Purge[Revoke access, purge object and derived artifacts]
+```
+
+Supported target formats: PDF, CSV, XLSX, PNG/JPG, TXT, DOCX; file capability independently gated. Validate MIME signature, extension, bytes, decompression/row/pixel/page limits; reject corrupt, encrypted and risky unsupported formats. Quarantine inaccessible until safe. Candidate limits from TRD: 10 MB/file, 3 files/message, 100 MB/user, 50 PDF pages/request; verify free host/model and parser resource limits. Enforce both gateway and backend, stream upload or bounded processing, no unbounded memory. Use server-generated random storage key, sanitized display filename, private bucket, short-lived signed download after authorization. Never use filename to construct local path. No public bucket or arbitrary object URL import.
+
+| Format | Processing rule |
+|---|---|
+| PDF | Safe parser/direct supported model file; preserve page mapping; scanned pages only with supported bounded vision/OCR; explicit page selection if too large |
+| CSV/XLSX | Parse as tabular data, bound rows/columns/cells/sheets; deterministic calculations; no macros/external links/formula execution; distinguish cached formula values from computed results |
+| PNG/JPG | Decode, validate dimensions, strip unnecessary metadata; model vision only when authorized; chart/image conclusions disclose limitations |
+| TXT/DOCX | Bounded safe text/section extraction; reject malicious archive expansion; preserve section references when verifiable |
+| Native references | Company/watchlist/report/news ID validated at attach and send, recheck rights |
+| URL | Prefer approved public source allowlist, HTTPS, SSRF controls, redirects/DNS revalidation; web access gated, no browser-cookie forwarding |
+
+No semantic chunks, embeddings or managed file-search. Large files: ask user to narrow page/sheet/range; never silently truncate and imply entire document reviewed. Provider file IDs tracked only if needed, with verified retention/deletion capability. Direct model upload occurs only after privacy and source transfer gates; private AI upload disabled until satisfied. No forced Library save; chat-only file retention proposed 7 days after last use, library until deletion, subject to explicit approved policy. File deletion immediately invalidates references and signed-access issuance; existing signed links may remain valid until short expiry, so disclose/control TTL and avoid long-lived links. Cleanup job deletes object, local processing artifacts, provider artifacts where supported and metadata according to policy; retry failures visible. Backup/third-party retention must be disclosed, not promise instant total erasure.
+
+## 13. Durable jobs, concurrency and caching
+
+### 13.1 Worker protocol
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending
+    pending --> running: lease
+    running --> succeeded: commit effects
+    running --> pending: transient failure or expired lease
+    running --> failed: permanent failure or attempts exhausted
+    pending --> cancelled: disabled / revoked
+    failed --> pending: authorized replay
+    succeeded --> [*]
+    cancelled --> [*]
+```
+
+This is the target worker lifecycle. M1A supplies storage and has no worker or cancelled state. Register typed jobs when each approved phase needs them. For M2 ingestion, use a unique schedule identity derived from kind, dataset, target and window, and start with one scheduler. Lease a bounded batch with `FOR UPDATE SKIP LOCKED` in a short transaction. Commit before external I/O. Select a lease-fencing and renewal strategy before implementing workers. Guard completion from stale leases, deduplicate side effects and recover expired work. Add state, audit or scheduling fields in reviewed incremental migrations.
+
+```sql
+-- Candidate selection for M2 based on the existing M1A storage columns.
+SELECT job_key FROM jobs
+WHERE state = 'pending' AND run_at <= now()
+ORDER BY run_at, job_key
+LIMIT :batch_size
+FOR UPDATE SKIP LOCKED;
+```
+
+For the M2 worker proposal, update selected rows with a running state and new lease token in the same transaction. Guard completion with the current lease token so that an expired worker cannot overwrite a later attempt. A recovery pass returns expired jobs to the queue or marks them failed. Start with a proposed cap of five attempts, exponential backoff with jitter and support for provider `Retry-After`. Review permanent rights denials or invalid schemas before retrying. Quota exhaustion reschedules only after the authorized reset window. Store redacted attempt state and error codes. Controlled replay requires admin authorization and a rights check. Handlers must tolerate at-least-once execution. Keep scheduling separate from web replicas. Repeat the M0B local locking and restart checks against the actual worker and its host.
+
+### 13.2 Cache and concurrency
+
+PostgreSQL permitted data is shared canonical cache. Distinguish freshness TTL from contractual retention deadline. Avoid Redis until actual bottleneck; in-process short cache for immutable public metadata only if safe and invalidation clear. Deduplicate refresh per dataset/instrument/interval/window. Public HTTP caching/ETag where permitted, private no-store. Atomic budget counters track provider credits/day/minute and user AI/file quotas; reserve before network, reconcile actual usage after. Throttle concurrent provider calls and DB pools; reject/queue gracefully rather than unbounded async tasks. Do not hold database connections during SSE/model waits or large file transfer.
+
+## 14. Security, privacy and threat model
+
+| Threat | Mandatory design control | Verification |
+|---|---|---|
+| Legacy key exposure | Revoke old FMP/Finnhub/Gemini keys, rotate unsafe JWT runtimes, invalidate sessions, keep V1 stopped; history disposition separately approved | Owner evidence; redacted scans; no new exposed credentials |
+| IDOR / cross-user access | Owner constraints, nested membership checks, private storage and tool policy | Two-user negative tests across all resources |
+| Credential attacks | Argon2id, random hashed tokens, short-lived reset, generic errors, rate limits, CSRF/Origin, secure cookies | Auth lifecycle, race, enumeration, fixation and reset tests |
+| OAuth account takeover | Verified state/code/issuer/audience/subject, safe linking/redirect | Wrong state, replay, matching email and bad redirect tests |
+| SQL injection / XSS | Bound queries, typed filters, escaped Markdown, CSP, no raw model HTML | Malicious filter/text/link tests |
+| SSRF | Explicit URL policy, reject private/link-local/metadata IPs, DNS/redirect checks, time/size limits | Private IP, redirects, DNS rebinding and oversized response cases |
+| Malicious files | Allowlist, signature/size/expansion bounds, quarantine, safe parsing, malware checks or disable | Corrupt, spoofed, encrypted, archive bomb, macro and oversized tests |
+| Prompt injection | Treat retrieved documents/web text as untrusted data, tools allowlisted read-only, no secret access | Injected tool instructions, private context and citation tests |
+| Unlicensed data | Deny UNKNOWN/expired rights, provenance and attribution, per-operation checks | Rights denied after cache/save; fallback compatibility and AI/export denial |
+| Abuse and free quota exhaustion | Per-user/IP limits, provider budget, concurrency/timeouts, no paid fallback | Parallel reservations, 429, retries and cancellation accounting |
+| Admin misuse | Separately assigned role, strong auth, least privilege, audit; no routine access to private content | Role escalation and admin action audit tests |
+| Privacy / leakage | No raw prompts, file content, tokens, connection strings or secret values in logs; private no-store and provider minimization | Log review, client bundle scan, private cache and deletion tests |
+
+Keep secrets in ignored local settings, an approved secret store or runtime environment. M1A does not read the Gemini key. `FINFETCH_GEMINI_API_KEY` is the owner-selected name for later Gemini configuration. Preserve the existing ignored local file and separate V1 credentials. Scan the working tree and history separately. M1A reported three V1 history findings and rotation remains unverified. Do not suppress actual findings or rewrite history without owner approval.
+
+Account deletion revokes sessions/access immediately, cancels active runs, marks private objects inaccessible, schedules database/object/provider cleanup and discloses backup retention. Audit retains only minimal justified metadata. Define retention/quota/privacy policy before public use; no real sensitive AI data until appropriate terms. No user data migration from V1. Financial research disclaimer plus applicable regulatory/data-rights review before launch; disclaimer alone is insufficient. Zero unresolved critical/high security defects at release.
+
+## 15. Infrastructure, operations and failure handling
+
+### 15.1 Configuration and deployment checklist
+
+| Group | Configuration and status |
+|---|---|
+| App | M1A backend reads `FINFETCH_APP_ENV`, `FINFETCH_APP_ORIGIN`, `FINFETCH_DATABASE_URL` and `FINFETCH_LOG_LEVEL` from the process or `backend/.env.v2`. The Next.js rewrite uses `FINFETCH_BACKEND_ORIGIN`. Host and session/CSRF enforcement settings are future work. |
+| Market data | DATA_MODE, market flags, provider credentials, per-dataset rights/coverage/quota configuration |
+| AI | Reserve `FINFETCH_GEMINI_API_KEY` for the approved integration. Model, enablement, native web/file gates and budgets are future work. |
+| Storage/email | private bucket/endpoint/key, file limits/retention, RESEND_API_KEY and verified EMAIL_FROM |
+| OAuth | client ID/secret, exact callback and allowed origin |
+| Jobs | worker enabled, poll/lease/attempt settings, schedule and quota limits |
+
+Validate required configuration at startup for enabled features; disabled features must not require missing credentials. No insecure defaults. Redact environment diagnostics. Liveness indicates process alive; readiness indicates required DB/schema available, not every third-party provider healthy; provider state is a separate capability/operational status. Use isolated databases and object prefixes. Migration job before release traffic; do not race migrations at every web replica. Ensure graceful shutdown stops accepting work, releases clients and handles in-flight jobs/run recovery. Local startup and DB readiness reported verified; hosted validation pending. Free object storage may require billing setup or have limits; if unacceptable, local mock/storage in dev and gate public uploads. No automatic service upgrades.
+
+### 15.2 Observability
+
+Use structured logs with request_id, route/job/run ID, safe error code, duration, status and provider/dataset ID. Metrics: API latency/error, readiness, stale/invalid observation counts, ingest lag, queue backlog/lease expiry, provider quota and failures, AI run/usage/cancellation, file cleanup and email outcomes. Admin sees redacted aggregate status, allowed dataset decisions, failed jobs, controlled replay and feedback. No separate large monitoring stack required; use available free host/log tooling and DB operational views initially. Do not send user prompts or personal data to telemetry. Alert operators when critical gates fail; external monitoring service selection open.
+
+### 15.3 Failure behavior
+
+| Failure | User experience | System action |
+|---|---|---|
+| Provider timeout/429 | Partial page; authorized stale data or unavailable | Backoff, quota/circuit state, deduped retry |
+| Dataset revoked/unknown | Clear coverage limitation | Immediate deny, invalidate cached display/AI, cleanup as required |
+| SEC access blocked | Fundamentals unavailable where not sourced | Investigate official access/alternatives; no bypass |
+| DB unavailable/schema mismatch | Readiness 503, clear recoverable UI error | Fail closed private operations, restore/migrate under review |
+| Worker restart | Existing prepared data remains labeled | Recover leases, idempotent writes, report lag |
+| Gemini timeout/invalid response | Failed/partial answer, retry/stop controls | Persist status, reconcile usage, no made-up data or paid fallback |
+| Native grounding unavailable | Explain unavailable web verification | Use authorized internal tools only; no claim of web search |
+| Privacy gate/file failure | Clear disabled or failed state | No unauthorized transfer, cleanup artifacts |
+| Email/OAuth unavailable | Explicit unavailable/setup state; usable local fixtures only | No false sent/verified claims; retry when appropriate |
+| Free host sleeps/stream interrupted | Reconnect/status recovery, no duplicate run | Validate deployment viability or limit public scope with approval |
+
+### 15.4 Backups, recovery and release
+
+V1 backup preserved outside Git; do not modify original MongoDB. For V2, test encrypted PostgreSQL backup/isolated restore, private object recovery/cleanup, migration from empty DB and staged upgrade. Define actual RPO/RTO, backup/retention and free host restore process before release; do not invent guarantees. Rollback app build only against compatible schema; use forward fix if destructive downgrade risks data. `dev` is development; `main` stable. Review diff, scan, CI, owner-approved commit/push/PR/deploy/tag separately. V1 tag pending security disposition; future V2 release `v2.0.0` only after gates.
+
+## 16. Verification, performance and scalability
+
+| Test layer | Coverage |
+|---|---|
+| Unit | Calculation formulas, dates/units, parser limits, rights rules, filter schemas, auth token/state logic, AI output validation |
+| Integration | Actual PostgreSQL migrations/constraints/transactions, sessions, owner checks, jobs locking/recovery, quota races, provider adapters with fixtures |
+| Contract | OpenAPI, typed frontend schemas, same-origin cookie/CSRF/SSE, errors/pagination and exact decimal serialization |
+| Provider smoke | Opt-in authorized samples only, rights/coverage, source timestamp, corporate actions, quotas, error handling; do not spend free quota in default CI |
+| AI evaluations | Known numeric results, citations, ambiguous/follow-up questions, file scope, blocked tools, injection, cancellation/reconnect |
+| E2E | Register/verify/login/logout/reset, search/company/compare/watchlist, screener, news/events/alerts, AI with permitted files, Library reuse/delete, admin denial |
+| Accessibility | Responsive desktop/tablet/mobile, keyboard/focus, labels, screen-reader chart descriptions, contrast, reduced motion, axe plus manual |
+| Release/reliability | Builds, dependency/secret scans, hosted CI, migration/restore, worker restart, provider outage, free hosting and actual email/OAuth tests |
+
+Reported M1A 12 tests are a baseline, not coverage of unimplemented features. Use synthetic or authorized non-sensitive fixtures, deterministic mocks in CI and actual integration tests where permitted. Record commands, environment, expected vs actual results and failures. Do not mark a skipped test as passed. Proposed targets from PRD/TRD: ≥80% unaided completion of core usability tasks; p75 LCP ≤2.5 s on representative pages; cached common GET p95 ≤500 ms in representative load; 100% material displayed numbers traceable in release fixtures; no invented numbers/citations in critical golden tests; no cross-user leakage, duplicate alert/job effects or unresolved critical/high security defects. Targets require measurement, not claims.
+
+Optimize first with indexes, pagination, capped chart points, batched DB queries, lazy-loading secondary tabs, bounded provider I/O and async pool sizing. Measure query plans and worker lag before adding infrastructure. Stateless web/API replicas only if host and budget permit; session/job authority remains PostgreSQL. Do not scale workers without proving quota coordination and idempotency. No mandatory Redis, vector DB, partitioning or microservice split. Revisit only with measured need and owner approval.
+
+## 17. Milestone plan and requirement traceability
+
+| Milestone | Design/implementation slice | Evidence gate | PRD/TRD anchors |
+|---|---|---|---|
+| M0A/B | Audit, preservation, feasibility | Reported complete; owner security and rights/host/AI gates remain | PRD §14–15, TR-RGT, TR-SEC |
+| M1A | Local engineering foundation | Implementation reconciled and local checks recorded in PROJECT_STATUS.md. Hosted CI pending. | TR-ARC, TR-DEV, TR-API |
+| System design review | Reconcile blueprint with current `dev`, record decisions | No schema/runtime changes just to match draft; approve document/workflow | This document §§0–18 |
+| M1B | Minimal visual foundation and shells | Stitch prompt on demand, owner approves, component/responsive/accessibility tests | UX-01–06, TR-UI |
+| M1C | Account lifecycle | Session/CSRF/OAuth/email/ownership tests, explicit staging limitations | AUTH-01–04, TR-AUTH |
+| M1D | Integration baseline | Typed API contract, query cache, correlation/no-store, test factories | Roadmap M1D, TR-API/DEV/QA |
+| M2 | Catalog, permissions, ingestion, prices/facts/metrics | Representative US then India coverage, source rights, normalized fixtures, jobs and golden calculations | PRD §13–14, TR-DB/RGT/JOB/FIN |
+| M3 | Home/Explore/company/charts | Accurate data states, search, statements and chart correctness; approved screens | HOME, EXP, CO, charts, TR-RES |
+| M4 | Screen, compare, watchlist, essential calculators | Validated filters, aligned values, ownership, formula tests; approved screens | SCR, CMP, WL, CAL, TR-RES |
+| M5 | News/reports/events/alerts | Rights, events, dedupe, alert semantics, delivery and source labels | NEWS, EVT, AL, TR-USER |
+| M6 | AI chat/tools/files/streaming | Verified capability, privacy, budgets, citations and evaluations; no RAG | AI-01–10, FILE-01–04, TR-AI/FILE |
+| M7 | Library and admin | Private lifecycle, reuse/delete, role and operational replay | LIB-01–03, PRD §15, TR-USER/SEC |
+| M8 | Production readiness and release | Owner accepts actual coverage and feature availability; all release gates, CI and rollback | PRD §16–17, TR-QA/REL |
+
+The roadmap's M1D must not be dropped just because the recent M1A/B/C discussion was summarized in three phases; reconcile its remaining integration checks into the actual M1 exit gate. Implement detailed physical DB schemas and exact Pydantic/OpenAPI models per milestone before coding that slice. Generate migrations only for that slice. Avoid large all-at-once code scaffolding for later modules.
+
+### Common definition of done
+
+- Implement only approved requirements and approved UI designs where needed.
+- Update schema/contracts and tests alongside changed behavior; verify clean builds, migration and relevant regressions.
+- Verify permission, security, privacy, financial accuracy, error/empty/loading and accessibility states.
+- Record design references, test evidence, decisions, outstanding limitations and next step in PROJECT_STATUS.md.
+- Review intended diff, secrets/generated artifacts, dependency changes and owner approval before committing/pushing or moving to next phase.
+- Release requires real validated data coverage and permissions or explicit approved reduced/demo scope; valid AI privacy, upload and grounding gates; hosted CI, hosted streaming/jobs, email/OAuth verification, recovery, disclosure and no critical/high security blockers. Disabled MUST requirements require approved PRD scope change, not silent launch omission.
+
+## 18. Open decisions, reconciliation and Codex handoff
+
+### 18.1 Decision register
+
+| Decision / blocker | Current status | Required resolution |
+|---|---|---|
+| Historical exposed keys/JWT, V1 security and tag | Open; reported remediation unverified | Owner revoke/rotate/invalidate, confirm V1 hosting stopped or secured, approve historical disposition; preserve backup |
+| Actual M1A branch/diff/schema/API envelope | Inspected locally and reconciled | Review closure evidence in PROJECT_STATUS.md. Preserve implemented paths and migration. |
+| US/India prices, history and public display | No verified free source at M0B | Test authorized sources in M2; confirm per-operation rights and feasible coverage |
+| SEC structured requests | HTTP 403 reported | Official compliant access or approved authorized alternative, not bypass |
+| Market universe, intervals and lookback | Proposed estimates only | Choose by measured data/rights/free quota, not fixed number or live guarantee |
+| Gemini native grounding | Blocked in M0B | M6 validate permitted free alternative or keep disabled with explicit scope approval |
+| Private AI data/uploads and retention | GATED | Verify suitable terms, privacy disclosures, limits, deletion and safe non-sensitive experiment boundary |
+| Hosting, R2, worker, hosted SSE/CI | Local tests only | Validate free eligibility, scheduling, sleep, body limits and streaming; no paid fallback |
+| Email verification/recovery and OAuth | Live setup unverified | Approve M1C delivery/link strategy and unverified account policy. Test verified free sender, real callback and delivery at staging. |
+| Public access, admin MFA and deletion/retention | Proposed policy | Approve guest access, admin strength and retention controls at the relevant phase gate. |
+| Job leasing and dedupe | Storage only in M1A | In M2, prefer the existing key and state names with incremental lease-fencing changes. Review concurrency and retries before enabling a scheduler. |
+| AI run executor and upload routing | Candidate host limits can constrain long streams and file sizes | Recheck free staging in M6. Prefer a bounded stream with persisted status and reconnect. Add a worker or private signed upload path only if the verified design requires it. |
+| Visual identity | Not finalized | Establish minimal tokens/shells in M1B with on-demand Stitch; no comprehensive upfront design |
+| Physical schemas/API DTOs | Logical blueprint | Freeze per milestone after actual code review; update this document if material architecture changes |
+
+### 18.2 Review record
+
+See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the M1A closure evidence, discrepancies, outstanding decisions and the M1B approval gate. Keep this blueprint logical and add executable schemas and contracts in their respective phases.
+
+### 18.3 Source register
+
+- [PRD](FinFetch_V2_PRD.md) — product and acceptance scope.
+- [TRD](FinFetch_V2_TRD.md) — architecture, technical constraints and candidate defaults.
+- [Implementation Roadmap](FinFetch_V2_Implementation_Roadmap.md) — M0–M8, delivery workflow and M1A–M1D subdivisions.
+- Owner decisions in project discussion — free-only sources; India+US target, US-first integration; freshest authorized data; fresh PostgreSQL/no V1 migration; monorepo; RAG and portfolio/wallet deferred; design-on-demand workflow.
+- [M0A audit](FinFetch_V2_M0A_Audit.md), [M0B feasibility](FinFetch_V2_M0B_Feasibility.md) and [project status](PROJECT_STATUS.md) — local security, provider and engineering evidence. Checks performed in each phase and unverified external dependencies are recorded there.
+
+**End of blueprint.** Keep architecture stable, implementation small, user experience simple, and release claims tied to evidence.

@@ -1,0 +1,87 @@
+import asyncio
+from datetime import datetime
+from typing import Any
+
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    Index,
+    MetaData,
+    String,
+    Text,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.engine import URL, Connection
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from finfetch.settings import BACKEND_ROOT
+
+
+class Base(DeclarativeBase):
+    metadata = MetaData(
+        naming_convention={
+            "ix": "ix_%(column_0_label)s",
+            "pk": "pk_%(table_name)s",
+            "ck": "ck_%(table_name)s_%(constraint_name)s",
+        }
+    )
+
+
+class Job(Base):
+    """Durable job records. Scheduling and execution are introduced in M2."""
+
+    __tablename__ = "jobs"
+    __table_args__ = (
+        CheckConstraint("attempts >= 0", name="attempts"),
+        CheckConstraint(
+            "state IN ('pending', 'running', 'succeeded', 'failed')", name="state"
+        ),
+        Index("ix_jobs_state_run_at", "state", "run_at"),
+    )
+
+    job_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    payload_version: Mapped[int] = mapped_column(server_default="1")
+    state: Mapped[str] = mapped_column(String(16), server_default="pending")
+    run_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(server_default="0")
+
+
+def migration_heads(connection: Connection) -> set[str]:
+    return set(MigrationContext.configure(connection).get_current_heads())
+
+
+class Database:
+    def __init__(self, url: URL) -> None:
+        self.engine = create_async_engine(
+            url,
+            hide_parameters=True,
+            pool_pre_ping=True,
+            pool_size=5,
+            max_overflow=0,
+            pool_timeout=2,
+            connect_args={"timeout": 2},
+        )
+        self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
+        self.expected_heads = set(
+            ScriptDirectory(str(BACKEND_ROOT / "migrations")).get_heads()
+        )
+
+    async def ready(self) -> bool:
+        try:
+            async with asyncio.timeout(3), self.engine.connect() as connection:
+                return await connection.run_sync(migration_heads) == self.expected_heads
+        except (OSError, SQLAlchemyError, TimeoutError):
+            return False
+
+    async def close(self) -> None:
+        await self.engine.dispose()
