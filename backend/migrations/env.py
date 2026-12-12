@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from finfetch.db import Base
 from finfetch.identity import models as _identity_models  # noqa: F401
+from finfetch.market import models as _market_models  # noqa: F401
 from finfetch.settings import Settings
 
 

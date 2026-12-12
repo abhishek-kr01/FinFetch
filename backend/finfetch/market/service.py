@@ -1,0 +1,177 @@
+import re
+from datetime import UTC, date, datetime, timedelta
+from urllib.parse import urlsplit
+
+from sqlalchemy import func, literal, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from finfetch.market.contracts import (
+    CatalogProvider,
+    CatalogScope,
+    CatalogSnapshot,
+    Operation,
+    Right,
+    SymbolMatch,
+)
+from finfetch.market.models import (
+    Dataset,
+    DatasetRight,
+    Exchange,
+    Instrument,
+    Issuer,
+    Provider,
+)
+from finfetch.market.models import InstrumentSymbol as Symbol
+from finfetch.settings import Settings
+
+
+class CatalogUnavailable(Exception):
+    """The requested catalog operation is unavailable in the approved scope."""
+
+
+async def require_catalog_right(
+    db: AsyncSession, settings: Settings, scope: CatalogScope, operation: Operation
+) -> Right:
+    # M2A's only activated entitlement is local/test synthetic data.
+    if (
+        settings.app_env not in ("local", "test")
+        or urlsplit(settings.app_origin).hostname
+        not in ("localhost", "127.0.0.1", "::1")
+        or operation
+        not in (
+            Operation.FETCH,
+            Operation.STORE,
+            Operation.CACHE,
+            Operation.PRIVATE_DISPLAY,
+            Operation.DERIVE,
+        )
+    ):
+        raise CatalogUnavailable
+
+    clock = func.clock_timestamp()
+    known_exchange = (
+        select(Exchange.mic)
+        .where(Exchange.mic == scope.exchange_mic, Exchange.market_code == scope.market)
+        .exists()
+    )
+    statement = (
+        select(
+            DatasetRight.version,
+            Dataset.provider_key,
+            DatasetRight.retention_seconds,
+            DatasetRight.attribution,
+        )
+        .join(Dataset, Dataset.id == DatasetRight.dataset_id)
+        .join(Provider, Provider.key == Dataset.provider_key)
+        .where(
+            Dataset.id == scope.dataset_id,
+            Dataset.market_code == scope.market,
+            Dataset.capability == "instruments",
+            Dataset.feed_scope == "synthetic",
+            or_(literal(scope.exchange_mic is None), known_exchange),
+            Dataset.enabled.is_(True),
+            Provider.enabled.is_(True),
+            or_(
+                Dataset.exchange_mic.is_(None),
+                Dataset.exchange_mic == scope.exchange_mic,
+            ),
+            DatasetRight.version == Dataset.rights_version,
+            DatasetRight.operation == operation.value,
+            DatasetRight.decision == "allowed",
+            DatasetRight.revoked_at.is_(None),
+            DatasetRight.reviewed_at <= clock,
+            DatasetRight.expires_at > clock,
+        )
+    )
+    grant = (await db.execute(statement)).one_or_none()
+    if grant is None:
+        raise CatalogUnavailable
+    return Right(*grant)
+
+
+async def fetch_catalog(
+    db: AsyncSession,
+    settings: Settings,
+    scope: CatalogScope,
+    provider: CatalogProvider,
+) -> tuple[CatalogSnapshot, Right]:
+    right = await require_catalog_right(db, settings, scope, Operation.FETCH)
+    if provider.key != right.provider_key:
+        raise CatalogUnavailable
+
+    snapshot = await provider.list_instruments(scope.market, scope.exchange_mic)
+    exchanges = set(
+        await db.scalars(
+            select(Exchange.mic).where(Exchange.market_code == scope.market)
+        )
+    )
+    if (
+        snapshot.data_mode != "synthetic"
+        or snapshot.market != scope.market
+        or snapshot.exchange_mic != scope.exchange_mic
+        or not snapshot.source_ref.strip()
+        or any(
+            row.exchange_mic not in exchanges
+            or (
+                scope.exchange_mic is not None
+                and row.exchange_mic != scope.exchange_mic
+            )
+            for row in snapshot.listings
+        )
+    ):
+        raise CatalogUnavailable
+    return snapshot, right
+
+
+async def resolve_symbol(
+    db: AsyncSession,
+    settings: Settings,
+    scope: CatalogScope,
+    query: str,
+    as_of: date,
+) -> tuple[SymbolMatch, ...]:
+    display = await require_catalog_right(
+        db, settings, scope, Operation.PRIVATE_DISPLAY
+    )
+    storage = await require_catalog_right(db, settings, scope, Operation.STORE)
+    if storage.version != display.version or storage.retention_seconds is None:
+        raise CatalogUnavailable
+
+    symbol = query.strip().upper()
+    if not query.isascii() or not re.fullmatch(r"[A-Z0-9][A-Z0-9.&-]{0,31}", symbol):
+        return ()
+
+    cutoff = datetime.now(UTC) - timedelta(seconds=storage.retention_seconds)
+    statement = (
+        select(
+            Instrument.id,
+            Issuer.id,
+            Issuer.name,
+            Symbol.symbol,
+            Exchange.mic,
+            Instrument.currency,
+            Exchange.timezone,
+            Exchange.calendar_id,
+            Symbol.source_ref,
+            Symbol.dataset_id,
+            Symbol.rights_version,
+        )
+        .select_from(Symbol)
+        .join(Instrument, Instrument.id == Symbol.instrument_id)
+        .join(Issuer, Issuer.id == Instrument.issuer_id)
+        .join(Exchange, Exchange.mic == Symbol.exchange_mic)
+        .where(
+            Symbol.dataset_id == scope.dataset_id,
+            Symbol.rights_version == display.version,
+            Symbol.recorded_at > cutoff,
+            Symbol.mode == "synthetic",
+            Exchange.market_code == scope.market,
+            Symbol.symbol == symbol,
+            Symbol.valid_from <= as_of,
+            or_(Symbol.valid_to.is_(None), Symbol.valid_to > as_of),
+        )
+        .order_by(Exchange.mic)
+    )
+    if scope.exchange_mic is not None:
+        statement = statement.where(Exchange.mic == scope.exchange_mic)
+    return tuple(SymbolMatch(*row) for row in await db.execute(statement))

@@ -1,0 +1,202 @@
+from datetime import date, datetime
+from uuid import UUID, uuid4
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import ExcludeConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+
+from finfetch.db import Base
+
+
+class Market(Base):
+    __tablename__ = "markets"
+    __table_args__ = (
+        CheckConstraint("code IN ('US', 'IN')", name="target_country"),
+        CheckConstraint("currency ~ '^[A-Z]{3}$'", name="currency"),
+    )
+
+    code: Mapped[str] = mapped_column(String(2), primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    currency: Mapped[str] = mapped_column(String(3))
+
+
+class Exchange(Base):
+    __tablename__ = "exchanges"
+    __table_args__ = (
+        UniqueConstraint("mic", "market_code", name="uq_exchanges_market"),
+        CheckConstraint("mic ~ '^[A-Z0-9]{4}$'", name="mic"),
+    )
+
+    mic: Mapped[str] = mapped_column(String(4), primary_key=True)
+    market_code: Mapped[str] = mapped_column(ForeignKey("markets.code"))
+    name: Mapped[str] = mapped_column(String(80))
+    timezone: Mapped[str] = mapped_column(String(64))
+    calendar_id: Mapped[str] = mapped_column(String(32))
+
+
+class Issuer(Base):
+    __tablename__ = "issuers"
+    __table_args__ = (
+        UniqueConstraint("id", "mode", name="uq_issuers_mode"),
+        CheckConstraint("mode IN ('synthetic', 'real')", name="mode"),
+        CheckConstraint("domicile ~ '^[A-Z]{2}$'", name="domicile"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    mode: Mapped[str] = mapped_column(String(12))
+    name: Mapped[str] = mapped_column(String(200))
+    domicile: Mapped[str] = mapped_column(String(2))
+
+
+class IssuerIdentifier(Base):
+    __tablename__ = "issuer_identifiers"
+    __table_args__ = (
+        ForeignKeyConstraint(["issuer_id", "mode"], ["issuers.id", "issuers.mode"]),
+        Index("ix_issuer_identifiers_issuer", "issuer_id"),
+    )
+
+    mode: Mapped[str] = mapped_column(String(12), primary_key=True)
+    namespace: Mapped[str] = mapped_column(String(32), primary_key=True)
+    value: Mapped[str] = mapped_column(String(80), primary_key=True)
+    issuer_id: Mapped[UUID]
+
+
+class Instrument(Base):
+    __tablename__ = "instruments"
+    __table_args__ = (
+        ForeignKeyConstraint(["issuer_id", "mode"], ["issuers.id", "issuers.mode"]),
+        UniqueConstraint("id", "exchange_mic", "mode", name="uq_instruments_listing"),
+        CheckConstraint("currency ~ '^[A-Z]{3}$'", name="currency"),
+        CheckConstraint("kind = 'equity'", name="kind"),
+        Index("ix_instruments_issuer", "issuer_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    issuer_id: Mapped[UUID]
+    exchange_mic: Mapped[str] = mapped_column(ForeignKey("exchanges.mic"))
+    mode: Mapped[str] = mapped_column(String(12))
+    currency: Mapped[str] = mapped_column(String(3))
+    kind: Mapped[str] = mapped_column(String(16), default="equity")
+
+
+class InstrumentSymbol(Base):
+    __tablename__ = "instrument_symbols"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["instrument_id", "exchange_mic", "mode"],
+            ["instruments.id", "instruments.exchange_mic", "instruments.mode"],
+        ),
+        CheckConstraint("symbol ~ '^[A-Z0-9][A-Z0-9.&-]{0,31}$'", name="symbol"),
+        CheckConstraint("valid_to IS NULL OR valid_to > valid_from", name="date_order"),
+        CheckConstraint("rights_version > 0", name="rights_version"),
+        CheckConstraint("length(trim(source_ref)) > 0", name="source_ref"),
+        ExcludeConstraint(
+            ("exchange_mic", "="),
+            ("mode", "="),
+            ("symbol", "="),
+            (text("daterange(valid_from, valid_to, '[)')"), "&&"),
+            name="ex_instrument_symbols_ticker_period",
+        ),
+        ExcludeConstraint(
+            ("instrument_id", "="),
+            (text("daterange(valid_from, valid_to, '[)')"), "&&"),
+            name="ex_instrument_symbols_listing_period",
+        ),
+        Index("ix_instrument_symbols_lookup", "mode", "symbol", "valid_from"),
+    )
+
+    instrument_id: Mapped[UUID] = mapped_column(primary_key=True)
+    valid_from: Mapped[date] = mapped_column(primary_key=True)
+    valid_to: Mapped[date | None]
+    exchange_mic: Mapped[str] = mapped_column(String(4))
+    mode: Mapped[str] = mapped_column(String(12))
+    symbol: Mapped[str] = mapped_column(String(32))
+    dataset_id: Mapped[UUID] = mapped_column(ForeignKey("datasets.id"))
+    rights_version: Mapped[int]
+    source_ref: Mapped[str] = mapped_column(Text)
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class Provider(Base):
+    __tablename__ = "providers"
+
+    key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    plan: Mapped[str] = mapped_column(String(80))
+    enabled: Mapped[bool] = mapped_column(server_default=text("false"))
+
+
+class Dataset(Base):
+    __tablename__ = "datasets"
+    __table_args__ = (
+        UniqueConstraint("provider_key", "key", name="uq_datasets_provider_key"),
+        ForeignKeyConstraint(
+            ["exchange_mic", "market_code"], ["exchanges.mic", "exchanges.market_code"]
+        ),
+        CheckConstraint("rights_version > 0", name="rights_version"),
+        CheckConstraint("length(trim(feed_scope)) > 0", name="feed_scope"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    provider_key: Mapped[str] = mapped_column(ForeignKey("providers.key"))
+    key: Mapped[str] = mapped_column(String(64))
+    capability: Mapped[str] = mapped_column(String(32))
+    market_code: Mapped[str] = mapped_column(ForeignKey("markets.code"))
+    exchange_mic: Mapped[str | None] = mapped_column(String(4))
+    feed_scope: Mapped[str] = mapped_column(String(40))
+    rights_version: Mapped[int] = mapped_column(server_default="1")
+    enabled: Mapped[bool] = mapped_column(server_default=text("false"))
+
+
+class DatasetRight(Base):
+    __tablename__ = "dataset_rights"
+    __table_args__ = (
+        CheckConstraint("version > 0", name="version"),
+        CheckConstraint(
+            "operation IN ('fetch', 'store', 'cache', 'public_display', "
+            "'private_display', 'export', 'derive', 'ai_process', 'ai_transfer')",
+            name="operation",
+        ),
+        CheckConstraint(
+            "decision IN ('allowed', 'denied', 'unknown')", name="decision"
+        ),
+        CheckConstraint("expires_at > reviewed_at", name="review_period"),
+        CheckConstraint(
+            "revoked_at IS NULL OR revoked_at >= reviewed_at", name="revocation"
+        ),
+        CheckConstraint("retention_seconds > 0", name="retention"),
+        CheckConstraint(
+            "decision <> 'allowed' OR (length(trim(evidence_ref)) > 0 AND "
+            "length(trim(reviewer)) > 0 AND length(trim(terms_version)) > 0 AND "
+            "(operation NOT IN ('store', 'cache') OR retention_seconds IS NOT NULL))",
+            name="allowed_evidence",
+        ),
+    )
+
+    dataset_id: Mapped[UUID] = mapped_column(
+        ForeignKey("datasets.id"), primary_key=True
+    )
+    version: Mapped[int] = mapped_column(primary_key=True)
+    operation: Mapped[str] = mapped_column(String(20), primary_key=True)
+    decision: Mapped[str] = mapped_column(String(12))
+    evidence_ref: Mapped[str] = mapped_column(Text)
+    terms_version: Mapped[str] = mapped_column(String(64))
+    reviewer: Mapped[str] = mapped_column(String(80))
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retention_seconds: Mapped[int | None]
+    attribution: Mapped[str | None] = mapped_column(Text)

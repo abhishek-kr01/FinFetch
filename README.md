@@ -13,7 +13,9 @@ createuser --pwprompt --no-superuser --no-createdb --no-createrole -U postgres f
 createdb -U postgres -O finfetch_app finfetch_v2
 ```
 
-Copy `backend/.env.v2.example` to `backend/.env.v2`. Set `FINFETCH_DATABASE_URL` to the local PostgreSQL connection string using the `postgresql+asyncpg` scheme. URL-encode special characters in the role credentials. Supply hosted secrets through the environment and use TLS where required. V2 reads its dedicated settings file. Preserve the existing local V1 `.env` and any Gemini evaluation key separately. The M1A backend requires no market data or Gemini credentials.
+Copy `backend/.env.v2.example` to `backend/.env.v2`. Set `FINFETCH_DATABASE_URL` to the local PostgreSQL connection string using the `postgresql+asyncpg` scheme. URL-encode special characters in the role credentials. Supply hosted secrets through the environment and use TLS where required. V2 reads its dedicated settings file. Preserve the existing local V1 `.env` and any Gemini evaluation key separately. The current backend requires no market data or Gemini credentials.
+
+Migration `0003_market_catalog` uses PostgreSQL's bundled `btree_gist` extension to prevent overlapping ticker assignments. The V2 database owner can install it during migration. If the migration role lacks `CREATE` on the database, have the V2 database administrator enable the extension first.
 
 From `backend/`:
 
