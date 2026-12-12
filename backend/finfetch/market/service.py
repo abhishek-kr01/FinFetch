@@ -37,7 +37,13 @@ def local_catalog_enabled(settings: Settings) -> bool:
 
 
 async def require_catalog_right(
-    db: AsyncSession, settings: Settings, scope: CatalogScope, operation: Operation
+    db: AsyncSession,
+    settings: Settings,
+    scope: CatalogScope,
+    operation: Operation,
+    *,
+    capability: str = "instruments",
+    lock: bool = False,
 ) -> Right:
     # M2A's only activated entitlement is local/test synthetic data.
     if not local_catalog_enabled(settings) or operation not in (
@@ -67,7 +73,7 @@ async def require_catalog_right(
         .where(
             Dataset.id == scope.dataset_id,
             Dataset.market_code == scope.market,
-            Dataset.capability == "instruments",
+            Dataset.capability == capability,
             Dataset.feed_scope == "synthetic",
             or_(literal(scope.exchange_mic is None), known_exchange),
             Dataset.enabled.is_(True),
@@ -84,6 +90,10 @@ async def require_catalog_right(
             DatasetRight.expires_at > clock,
         )
     )
+    if lock:
+        statement = statement.with_for_update(
+            read=True, of=(DatasetRight, Dataset, Provider)
+        )
     grant = (await db.execute(statement)).one_or_none()
     if grant is None:
         raise CatalogUnavailable

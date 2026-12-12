@@ -1,8 +1,8 @@
 # FinFetch V2 project status
 
-**Updated 12 December 2026**
+**Updated 13 December 2026**
 
-M0A, M0B, M1A–M1D, M2 discovery and M2A are owner-approved. M2A is committed locally on `dev`. M2B implements synthetic ingestion and is awaiting review. Credential rotation, V1 deployment and history disposition, and V1 tag approval remain open.
+M0A, M0B, M1A–M1D, M2 discovery and M2A–M2B are owner-approved. M2B is committed locally on `dev`. M2C is in the working tree for review. Credential rotation, V1 deployment and history disposition, and V1 tag approval remain open.
 
 ## Source of truth
 
@@ -25,7 +25,7 @@ M0A, M0B, M1A–M1D, M2 discovery and M2A are owner-approved. M2A is committed l
 | M1B · Design system and shells | Owner-approved | Approved component and shell references, responsive public shell, signed-in shell variant, and local verification evidence below. |
 | M1C · Account lifecycle | Owner-approved and committed locally | `6b78746` on `dev`. Live mail and Google OAuth remain gated. |
 | M1D · Integration baseline | Owner-approved and committed locally | `360b067` on `dev`. Live provider checks and hosted CI depend on approval and setup. |
-| M2 · Data engine | M2A approved and committed. M2B implemented and awaiting review. | `186b83f` for M2A and [M2B ingestion evidence](#m2b-provider-adapters-and-ingestion). M2C and real-data activation require separate approval. |
+| M2 · Data engine | M2A–M2B approved and committed. M2C awaiting review. | `186b83f` for M2A, `ed1bafd` for M2B and [M2C storage evidence](#m2c-financial-normalization-and-storage). M2D and real-data activation require separate approval. |
 | M3 · Core research | Pending | Accepted M2 contracts and approved incremental designs. |
 | M4 · Research tools | Pending | Accepted core navigation, research data and ownership contracts. |
 | M5 · News, events and alerts | Pending | Authorized feeds/events, watchlist and notification contracts. |
@@ -297,7 +297,21 @@ Migration `0004_market_ingestion` adds job lease tokens, sanitized failure codes
 | World Bank WDI · shared macro | Public credential-free request returned HTTP 200 and 12 numeric GDP-growth observations for the US and India with zero duplicate records or series mismatches. Source revision remained 11 November 2026. This supports a later single-series macro adapter after attribution and use approval. Published frequency is annual and uptime and AI transfer remain unverified. [Indicators API](https://datahelpdesk.worldbank.org/knowledgebase/articles/889392-about-the-indicators-api) · [Series license and metadata](https://databank.worldbank.org/metadataglossary/world-development-indicators/series/NY.GDP.MKTP.KD.ZG) |
 | Equity prices | IEX qualification is deferred at the owner's direction. Free production equity prices remain blocked for both markets by coverage, reliability and use permissions. Earlier Alpha Vantage samples remain evaluation evidence. |
 
-**Next approval gate.** Review the uncommitted M2B implementation before approving M2C normalization and financial storage. Source activation still needs permission, accuracy and operating evidence. V1 credential/JWT and history disposition, live Resend/Google OAuth, hosted CI/staging, Gemini grounding and private AI processing remain open.
+**Local M2B commit.** `ed1bafddd26e784ff0f1bb84127a22aaffa506a2` on `dev`. The 18 approved paths passed staged whitespace and redacted secret checks. The working tree was clean immediately after the commit.
+
+## M2C financial normalization and storage
+
+**13 December 2026 · `dev` · baseline `ed1bafd`.** Migration `0005_financial_observations` adds trading sessions, quotes, daily candles, filings, typed facts, corporate actions and metric snapshots. Observations keep their dataset, rights version, synthetic source reference, publication and retrieval times, and revision. Prices, values and split factors use exact PostgreSQL decimals. Unique identities preserve distinct adjustments, filing revisions and dimensional facts. Identical replays keep their first retrieval timestamps. Conflicting content under the same revision rejects the batch. [Schema](../backend/finfetch/market/financial_tables.py) · [Migration](../backend/migrations/versions/0005_financial_observations.py)
+
+The synthetic `observe` command validates the market, listing, currency, publication times, trading session and OHLCV before storage. It handles missing volume as null, records split factors separately from cash dividends, and preserves filing amendments and fiscal period types. A supplied synthetic metric points to a specific stored source fact. The candle freshness check distinguishes the latest completed session, a missing latest bar and an unavailable calendar or expired/unauthorized observation. It uses the exchange's timezone in PostgreSQL. The fixtures cover a US shortened session and closed July 4, and an Indian session on the same date. Real calendar coverage is still an activation gate. M2D owns formula execution and read APIs. [Storage service](../backend/finfetch/market/financial_store.py) · [Fixture use](../README.md#synthetic-catalog-ingestion)
+
+**Verified locally.** All 54 backend tests passed on isolated PostgreSQL 17, including eight M2C cases. The migration passed on clean and M2B-upgrade databases with no schema drift, and the disposable upgrade database downgraded and upgraded again. The CLI processed and replayed synthetic financial batches in both markets. Ruff lint/format, mypy, eight frontend unit tests, frontend type checking, dependency auditing and the fully redacted source scan passed. The existing Starlette TestClient deprecation warning remains. No hosted CI or actual financial data ingestion was demonstrated.
+
+**SEC retry.** The owner authorized the declared `User-Agent`. The command was invoked with `--live`, but configuration validation stopped it before any HTTP request. The configured address uses a reserved example domain. Replace `FINFETCH_SEC_CONTACT_EMAIL` in ignored `backend/.env.v2` with a monitored project mailbox. The address is sent only in the SEC request header and omitted from diagnostics. Earlier connectivity failures remain unresolved. [Probe setup](../README.md#sec-edgar-access-probe) · [SEC fair-access guidance](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data)
+
+**Free-source qualification.** The credential-free World Bank WDI probe returned HTTP 200 with 12 annual US and Indian GDP-growth observations and zero invalid records. It reported revision 11 November 2026. This series remains a macro candidate with attribution, and its availability does not qualify an equity feed. The publicly readable Infosys FY2026 20-F and issuer report index remain reference candidates. Exchange-data reuse permissions, live production access, broader source coverage and AI transfer remain open. IEX remains deferred. No real data or public financial capability was activated. [World Bank series terms](https://databank.worldbank.org/metadataglossary/world-development-indicators/series/NY.GDP.MKTP.KD.ZG) · [EDGAR filing](https://www.sec.gov/Archives/edgar/data/1067491/000119312526270520/infy-20260331.htm) · [Infosys report index](https://www.infosys.com/investors/reports-filings/annual-report/) · [NSE usage policy](https://www.nseindia.com/market-data/nse-data-policy)
+
+**Next approval gate.** Review the uncommitted M2C implementation before authorizing M2D or any real-data activation. V1 credential/JWT and history disposition, live Resend/Google OAuth, hosted CI/staging, Gemini grounding and private AI processing remain open.
 
 ## Phase update format
 

@@ -54,9 +54,13 @@ uv run --locked python -m finfetch.market.worker enqueue --market US --start 202
 uv run --locked python -m finfetch.market.worker run
 uv run --locked python -m finfetch.market.worker enqueue --market IN --start 2020-01-01 --through 2024-07-01 --backfill
 uv run --locked python -m finfetch.market.worker run
+uv run --locked python -m finfetch.market.worker observe --market US
+uv run --locked python -m finfetch.market.worker observe --market IN
 ```
 
 Choose a new window for an incremental job and omit `--backfill`. Matching dataset, target and window use one durable job key. The worker reports outcome counts and respects provider cooldowns. Run it again when a deferred job is due. Seeding preserves existing rights and flags. The seeded local rights expire after 30 days and retained catalog rows are eligible for reads for 24 hours after ingestion. No scheduler runs on application startup.
+
+`observe` requires the seeded catalog listings. It stores synthetic sessions, prices, filings, facts, actions and a metric snapshot with its source fact. An exact replay preserves the first retrieval timestamp. A changed observation requires a new revision. This is an internal development command on a disposable database.
 
 ### SEC EDGAR access probe
 
