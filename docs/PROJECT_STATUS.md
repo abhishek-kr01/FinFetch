@@ -2,7 +2,7 @@
 
 **Updated 12 December 2026**
 
-M0A closure, M0B findings, M1A closure and System Design reconciliation, and M1B implementation and local verification are owner-approved. M1B is committed locally on `dev`. Both M1C Stitch passes and the targeted Pass 1 additions are owner-approved. M1C changes are local and pending review. Credential rotation, V1 deployment and history disposition, and V1 tag approval remain open.
+M0A, M0B and M1A–M1C are owner-approved. M1C is committed locally on `dev`. M1D covers local integration and an approval-gated staging plan. Credential rotation, V1 deployment and history disposition, and V1 tag approval remain open.
 
 ## Source of truth
 
@@ -23,8 +23,8 @@ M0A closure, M0B findings, M1A closure and System Design reconciliation, and M1B
 | M0B · Feasibility | Owner-approved | Dated rights register, US then India evidence, Gemini and infrastructure experiments. Keep unresolved capabilities gated. |
 | M1A · Engineering foundation | Owner-approved | Independent locked V2 applications, isolated PostgreSQL, health integration, browser smoke tests, workflow review and reconciled System Design. Hosted CI has not run. |
 | M1B · Design system and shells | Owner-approved | Approved component and shell references, responsive public shell, signed-in shell variant, and local verification evidence below. |
-| M1C · Account lifecycle | Implemented locally. Awaiting review. | See local implementation and verification below. Live mail and Google OAuth remain gated. |
-| M1D · Integration baseline | Pending | Accepted account contract and approved staging scope. |
+| M1C · Account lifecycle | Owner-approved and committed locally | `6b78746` on `dev`. Live mail and Google OAuth remain gated. |
+| M1D · Integration baseline | Verified locally. Awaiting owner review. | Verified account contract, cache and purge lifecycle. Live provider checks and hosted CI depend on approval and setup. |
 | M2 · Data engine | Pending | Accepted M1 and dataset rights and capabilities. |
 | M3 · Core research | Pending | Accepted M2 contracts and approved incremental designs. |
 | M4 · Research tools | Pending | Accepted core navigation, research data and ownership contracts. |
@@ -63,7 +63,7 @@ The three documents were copied from the Desktop originals with matching SHA-256
 | Engineering after approval | Apply V1 maintenance fixes if needed, and verify ownership, supported dependencies and secure configuration. The V2 tree retires the affected runtime files and tracked bytecode. | Required for any maintained public V1 instance. Preserved V1 history still contains the disclosed credentials. |
 | Engineering (M2) and project owner | Retry authorized SEC integration in an approved environment and record free US equity-price evidence first, then India. Verify separately any public display, redistribution, storage, derivation, export or AI rights. Seek approval for a reduced release or demo if necessary. | SEC integration returned 403 in M0B. Public price-driven research remains blocked in both markets. |
 | Engineering (M1C, M1D and M6) and project owner | Verify transactional delivery and Google OAuth. Confirm the free model quota, rights for approved public documents, private-file policy and a permitted grounding option. | Private AI document processing and native web grounding remain disabled. Real mail and OAuth remain release gates. |
-| Project owner | Review M1C implementation and separately authorize any commit, the start of M1D, any remote Git activity and free staging. | Hosted CI and hosting verification await authorized Git and staging activity. |
+| Project owner | Review M1D and separately authorize any M1D commit, remote Git activity, free staging and live credential use. | Hosted CI and provider verification await approval and account setup. |
 
 ## M0B findings and verification
 
@@ -176,7 +176,34 @@ Static review confirms the layout and token references and identifies the missin
 
 The production build and TypeScript, ESLint and Prettier checks passed. All five Vitest cases and all 15 Chromium cases passed against the production frontend and isolated PostgreSQL. Browser coverage includes registration, email verification and recovery, Google fixture sign-in and deletion reauthentication, settings, keyboard focus and dialogs, plus the M1A/M1B regressions. Checked Light and Dark at representative 320, 390, 768 and 1440 px layouts. Axe reported zero violations in the scanned states. Hosted CI, manual screen-reader coverage and live provider checks remain open. The isolated database stopped cleanly, and an index and artifact review found no staged files or generated artifacts eligible for Git.
 
-**Next approval gate.** Review the uncommitted M1C changes before authorizing a commit or M1D. Live email, Google OAuth and earlier security and feasibility blockers remain open.
+**Local M1C commit.** `6b78746b5421b0e93a66838cce4aa2a42f39e3eb`. The pre-commit review reran 15 PostgreSQL-backed pytest cases and checked migration drift, the 34 staged paths, whitespace and redacted staged and working-tree secret scans. The accepted M1C browser run applies to the committed application code. The working tree was clean before M1D.
+
+## M1D integration verification
+
+- Account responses now have explicit Pydantic/OpenAPI shapes and Zod validation in the frontend. Account context and active sessions use TanStack Query with abortable requests, browser-only memory, session-scoped cache keys and sign-out invalidation across tabs. API errors carry the existing request ID and a bounded retry delay. Sensitive browser routes use no-store and no-referrer. Frame and object restrictions apply globally.
+- The bounded purge command processes due account deletion jobs in the existing PostgreSQL queue. It locks jobs with `SKIP LOCKED`, requires a matching tombstoned account, deletes owned account, session, identity and token rows with the job in one transaction, and rejects jobs targeting active accounts. An interrupted transaction leaves its jobs retryable. Staging scheduling, backup retention, and purge of future file or feature artifacts remain separate. [Local operation](../README.md#account-cleanup)
+- The changes reuse the approved account design. No additional Stitch pass was needed.
+
+**Verified locally.** The production Next.js build and TypeScript, ESLint, Prettier, Ruff and mypy checks passed. All 17 pytest, 8 Vitest and 16 Chromium cases passed against isolated PostgreSQL. The browser suite checked both themes, 320–1440 px layouts, keyboard and dialog behavior, cross-tab sign-out, no-store and frame headers, and M1A–M1C regressions. Axe reported zero violations in the scanned states. The purge test covered locked jobs, active-account protection, owned-row cleanup and isolation from unrelated jobs. The CLI drained two test deletions, then returned zero on repeat. Alembic reported no drift. npm audit, pip-audit, the redacted source scan, and a local GitHub Actions YAML parse passed. The isolated database stopped cleanly. The existing Starlette TestClient deprecation warning remains. Manual screen-reader coverage, actual hosted CI, and provider verification remain open.
+
+### Provider setup requiring owner action
+
+| Provider | What the owner supplies after approval |
+| --- | --- |
+| Resend Free | Confirm an already-owned sending subdomain, such as `auth.<owned-domain>`, and an authorized test inbox. In Resend Domains add the subdomain and publish the exact records shown in the dashboard. Expect a DKIM TXT record at the provided selector and SPF TXT and MX records at the return-path host. Preserve existing mail records and avoid duplicate SPF records on the same host. Check alignment with the domain's DMARC policy. Once Verified, choose a From address on the subdomain and create a domain-scoped **Sending access** key. Keep open/click tracking and paid overages disabled. The published free quota is 100 per day and 3,000 per month. The shared sender supports owner-only real delivery, so it does not establish general delivery. [Domains](https://resend.com/docs/dashboard/domains/introduction) · [Return-path DNS](https://resend.com/changelog/custom-return-path) · [Restricted keys](https://resend.com/changelog/new-api-key-permissions) · [Pricing](https://resend.com/pricing) · [Test restrictions](https://resend.com/docs/api-reference/errors) |
+| Google OAuth | Confirm an owner-controlled Google Cloud project and the exact browser origin for the intended pilot. In Google Auth Platform complete Branding, set the desired Audience, and create a **Web application** client. Register `<approved-origin>/api/v1/auth/google/callback` exactly. The local callback can use `http://127.0.0.1:3000/api/v1/auth/google/callback`; use HTTPS and a separate client for hosted staging. Use `openid email profile` only. Provide the OAuth client ID, place the client secret in the backend secret store, and identify authorized pilot Google accounts. Google documents an exception to ordinary Testing restrictions for basic identity scopes. Public branding, authorized domain and privacy-page checks still apply. [Web OAuth](https://developers.google.com/identity/protocols/oauth2/web-server) · [Audience](https://support.google.com/cloud/answer/15549945) · [Branding](https://support.google.com/cloud/answer/15549049) |
+
+For handoff, confirm the From address, OAuth client ID, intended origin, and DNS/client setup. If Google requires domain ownership verification, use the record supplied through Search Console for the approved domain. Keep the Resend sending key and Google client secret in an approved backend runtime secret store or ignored local configuration. Proposed setting names for the live adapters are `FINFETCH_RESEND_API_KEY`, `FINFETCH_EMAIL_FROM`, `FINFETCH_GOOGLE_CLIENT_ID`, and `FINFETCH_GOOGLE_CLIENT_SECRET`. The live transport and browser callback are activation work. The current application consumes fixture settings only. If no already-owned sender domain is available, keep the general-delivery gate closed and use an owner-only test inbox for any separately approved provider smoke test.
+
+**Live activation gate.** Review the real transports with owner authorization. For email, require ownership proof before activating a registration password selected before verification, preserve generic recovery responses through delivery failures, and test mailbox delivery, expiry and single use. For Google, verify the exact callback, state/PKCE/nonce, token signature and claims, explicit linking, independent proof where Google is not authoritative, and secure cookies through the actual proxy. Leave fixture endpoints disabled on any hosted origin. Real credentials, inbox delivery and OAuth assertions have not been verified. [Google identity claims](https://developers.google.com/identity/openid-connect/openid-connect)
+
+### Free staging and hosted CI proposal
+
+Use existing repo CI before a staging pilot. The current workflow runs on standard GitHub-hosted Ubuntu with disposable PostgreSQL, pinned toolchain and locked dependencies. Grant read-only repository permissions, use fixture-only tests, and keep provider and staging credentials out of CI. Hosted execution needs explicit approval to publish the reviewed branch and confirmation that repository Actions are enabled. GitHub documents free standard runners for public repositories and plan allowances for private repositories. [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
+
+For a later small pilot, evaluate Netlify Free for Next.js, Render Free for one FastAPI web service, and Supabase Free for an isolated V2 PostgreSQL database. Netlify's credit-based Free plan has 300 monthly credits and pauses at exhaustion. Render's free web service can sleep after 15 idle minutes and uses ephemeral files. Supabase Free has 500 MB per project and inactivity pausing. Test TLS, migrations, session-mode pooling if IPv4 is needed, cookie and redirect behavior, no-store proxy responses, cold starts, and a manual bounded purge run. Avoid keepalive workarounds, always-on worker assumptions and paid add-ons. No staging resources were provisioned. [Netlify credits](https://docs.netlify.com/manage/accounts-and-billing/billing/billing-for-credit-based-plans/credit-based-pricing-plans/) · [Render limits](https://render.com/docs/free) · [Supabase Free](https://supabase.com/kb/faqs/platform/free-postgres-for-side-projects) · [Supabase connections](https://supabase.com/docs/guides/database/connecting-to-postgres)
+
+**Next approval gate.** Review uncommitted M1D work. Separately approve any M1D commit, branch publication, staging provisioning and live credential use. Earlier V1, market data, AI and release blockers remain open. M2 requires explicit approval.
 
 ## Phase update format
 

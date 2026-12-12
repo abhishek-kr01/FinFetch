@@ -1,15 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import {
-  useCallback,
-  useEffect,
-  useState,
-  type FormEvent,
-  type ReactNode,
-} from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { AppShell } from "@/components/app-shell";
-import { useAccount } from "@/components/account/provider";
+import { useAccount, useAccountSessions } from "@/components/account/provider";
 import {
   Dialog,
   Feedback,
@@ -20,12 +14,7 @@ import {
 } from "@/components/account/controls";
 import { ThemeOptions, selectTheme } from "@/components/theme-options";
 import { signInFor } from "@/lib/account-navigation";
-import {
-  accountRequest,
-  errorMessage,
-  type AccountProfile,
-  type AccountSession,
-} from "@/lib/api/account";
+import { errorMessage, type AccountProfile } from "@/lib/api/account";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -287,13 +276,10 @@ function StartGoogle({
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     await action.run(async () => {
-      const { state } = await auth.mutate<{ state: string }>(
-        "/auth/google/start",
-        {
-          intent,
-          password: intent === "link" ? data.get("password") : undefined,
-        },
-      );
+      const { state } = await auth.mutate("/auth/google/start", {
+        intent,
+        password: intent === "link" ? data.get("password") : undefined,
+      });
       leave(`/account/google?intent=${intent}#state=${state}`);
     });
   }
@@ -322,30 +308,22 @@ function StartGoogle({
 
 function Sessions() {
   const auth = useAccount(true);
-  const sessionVersion = auth.data?.csrf;
+  const query = useAccountSessions();
+  const items = query.isError ? undefined : query.data;
+  const loadError = query.isError ? errorMessage(query.error) : "";
   const action = useAction();
-  const [items, setItems] = useState<AccountSession[] | null>(null);
-  const [loadError, setLoadError] = useState("");
   const [notice, setNotice] = useState("");
-  const load = useCallback(async () => {
-    try {
-      setItems(await accountRequest<AccountSession[]>("/me/sessions"));
-      setLoadError("");
-    } catch (error) {
-      setLoadError(errorMessage(error));
-    }
-  }, []);
-  useEffect(() => {
-    const timer = window.setTimeout(() => void load(), 0);
-    return () => window.clearTimeout(timer);
-  }, [load, sessionVersion]);
   return (
     <Section title="Active sessions">
       <Feedback error>{loadError || action.error}</Feedback>
       <Feedback>{notice}</Feedback>
       {!items && !loadError && <p role="status">Loading sessions…</p>}
       {loadError && (
-        <button type="button" className="control" onClick={() => void load()}>
+        <button
+          type="button"
+          className="control"
+          onClick={() => void query.refetch()}
+        >
           Retry
         </button>
       )}
@@ -381,7 +359,7 @@ function Sessions() {
                         "DELETE",
                       );
                       setNotice("Session revoked.");
-                      await load();
+                      await query.refetch();
                     });
                   }}
                 >

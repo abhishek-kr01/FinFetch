@@ -98,9 +98,38 @@ class BrowserContext(BaseModel):
     fixtures: bool
     csrf: str
     account: Profile | None
+    session_scope: UUID | None = None
 
 
 class SessionInfo(BaseModel):
     id: UUID
     last_active: str
     current: bool
+
+
+class CheckEmail(BaseModel):
+    status: Literal["check_email"] = "check_email"
+
+
+class VerificationResult(BaseModel):
+    signed_in: bool
+
+
+class FixtureMessage(BaseModel):
+    link: str | None
+
+
+class DeletionResult(BaseModel):
+    status: Literal["cleanup_pending"] = "cleanup_pending"
+
+
+class OAuthState(BaseModel):
+    state: Opaque
+
+
+class OAuthCode(BaseModel):
+    code: Opaque
+
+
+class OAuthResult(BaseModel):
+    status: Literal["signed_in", "linked", "delete_confirm"]

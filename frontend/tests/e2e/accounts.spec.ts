@@ -169,3 +169,32 @@ for (const [width, palette] of [
     await checkAxe(page);
   });
 }
+
+test("account pages enforce cache and frame policy, and sign-out clears another tab", async ({
+  page,
+  context,
+}) => {
+  const origin = new URL((await page.goto("/"))!.url()).origin;
+  const startPage = await page.goto("/account/sign-in");
+  expect(startPage?.headers()["cache-control"]).toContain("no-store");
+  expect(startPage?.headers()["referrer-policy"]).toBe("no-referrer");
+  expect(startPage?.headers()["content-security-policy"]).toContain(
+    "frame-ancestors 'none'",
+  );
+  await page
+    .getByRole("button", { name: "Continue with Google (local test)" })
+    .click();
+  await page.getByLabel("Google test email").fill(address());
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("button", { name: "Skip to Home" }).click();
+  await expect(page).toHaveURL("/");
+  const other = await context.newPage();
+  await other.goto(origin + "/settings");
+  await expect(other.getByLabel("Display name")).toBeVisible();
+  await expect(other.getByText("This device")).toBeVisible();
+  await page.getByRole("button", { name: /Account$/ }).click();
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect(other.getByText("Sign in to open Settings")).toBeVisible();
+  await expect(other.getByLabel("Display name")).toHaveCount(0);
+  await expect(other.getByText("This device")).toHaveCount(0);
+});

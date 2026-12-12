@@ -13,6 +13,7 @@ from finfetch.db import Database, Job
 from finfetch.identity.contracts import Profile, Purpose, Theme
 from finfetch.identity.fixtures import Fixtures
 from finfetch.identity.models import (
+    PURGE_KIND,
     Account,
     AccountRate,
     AccountToken,
@@ -294,7 +295,7 @@ async def queue_deletion(db: AsyncSession, account: Account) -> None:
     db.add(
         Job(
             job_key=f"account-purge:{account.id}",
-            kind="account_purge",
+            kind=PURGE_KIND,
             payload={"account_id": str(account.id)},
         )
     )

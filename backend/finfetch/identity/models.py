@@ -13,6 +13,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from finfetch.db import Base
 
+PURGE_KIND = "account_purge"
+
 
 class Account(Base):
     __tablename__ = "accounts"

@@ -33,7 +33,7 @@ class Base(DeclarativeBase):
 
 
 class Job(Base):
-    """Durable job records. Scheduling and execution are introduced in M2."""
+    """Durable records for account cleanup and future scheduled work."""
 
     __tablename__ = "jobs"
     __table_args__ = (

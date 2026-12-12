@@ -6,22 +6,30 @@ from fastapi import APIRouter, Request, Response
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 
+from finfetch.api.contracts import Problem
 from finfetch.identity.contracts import (
     BrowserContext,
     ChangePassword,
+    CheckEmail,
     DeleteAccount,
+    DeletionResult,
     EmailInput,
+    FixtureMessage,
     Login,
     OAuthAuthorize,
     OAuthCallback,
     OAuthCancel,
+    OAuthCode,
+    OAuthResult,
     OAuthStart,
+    OAuthState,
     Profile,
     ProfileUpdate,
     Purpose,
     Register,
     Reset,
     SessionInfo,
+    VerificationResult,
     Verify,
 )
 from finfetch.identity.models import Account, AccountToken, Identity, Session
@@ -55,7 +63,13 @@ from finfetch.identity.service import (
     throttle,
 )
 
-router = APIRouter(tags=["accounts"])
+router = APIRouter(
+    tags=["accounts"],
+    responses={
+        status: {"model": Problem}
+        for status in (400, 401, 403, 404, 409, 422, 429, 503)
+    },
+)
 
 
 def passwords(request: Request) -> Passwords:
@@ -75,6 +89,7 @@ async def context(request: Request, response: Response) -> BrowserContext:
         browser = token()
         set_cookie(request, response, "browser", browser, 30 * 86400)
     account = None
+    session_scope = None
     async with database(request).sessions.begin() as db:
         pair = await browser_session(request, db)
         if pair:
@@ -82,14 +97,16 @@ async def context(request: Request, response: Response) -> BrowserContext:
             if session.seen_at < now() - timedelta(minutes=15):
                 session.seen_at = now()
             account = await profile(db, user)
+            session_scope = session.id
     return BrowserContext(
         fixtures=True,
         csrf=csrf_token(browser, read_cookie(request, "session")),
         account=account,
+        session_scope=session_scope,
     )
 
 
-@router.post("/auth/register", status_code=202)
+@router.post("/auth/register", status_code=202, response_model=CheckEmail)
 async def register(request: Request, body: Register) -> dict[str, str]:
     transport = fixtures(request)
     browser = protect(request)
@@ -176,17 +193,17 @@ async def request_link(
     return {"status": "check_email"}
 
 
-@router.post("/auth/resend-verification", status_code=202)
+@router.post("/auth/resend-verification", status_code=202, response_model=CheckEmail)
 async def resend(request: Request, body: EmailInput) -> dict[str, str]:
     return await request_link(request, body, "verify")
 
 
-@router.post("/auth/forgot", status_code=202)
+@router.post("/auth/forgot", status_code=202, response_model=CheckEmail)
 async def forgot(request: Request, body: EmailInput) -> dict[str, str]:
     return await request_link(request, body, "reset")
 
 
-@router.post("/auth/verify")
+@router.post("/auth/verify", response_model=VerificationResult)
 async def verify(request: Request, response: Response, body: Verify) -> dict[str, bool]:
     fixtures(request)
     browser = protect(request)
@@ -223,7 +240,7 @@ async def reset(request: Request, response: Response, body: Reset) -> None:
             clear_session(request, response)
 
 
-@router.post("/auth/fixture/message")
+@router.post("/auth/fixture/message", response_model=FixtureMessage)
 async def fixture_message(request: Request, purpose: Purpose) -> dict[str, str | None]:
     transport = fixtures(request)
     return {"link": transport.link(protect(request), purpose)}
@@ -329,7 +346,7 @@ async def revoke(request: Request, response: Response, session_id: UUID) -> None
             clear_session(request, response)
 
 
-@router.delete("/me", status_code=202)
+@router.delete("/me", status_code=202, response_model=DeletionResult)
 async def delete_me(
     request: Request, response: Response, body: DeleteAccount
 ) -> dict[str, str]:
@@ -358,7 +375,7 @@ async def delete_me(
     return {"status": "cleanup_pending"}
 
 
-@router.post("/auth/google/start")
+@router.post("/auth/google/start", response_model=OAuthState)
 async def oauth_start(request: Request, body: OAuthStart) -> dict[str, str]:
     transport = fixtures(request)
     browser = protect(request)
@@ -379,7 +396,7 @@ async def oauth_start(request: Request, body: OAuthStart) -> dict[str, str]:
     return {"state": transport.start(browser, body.intent, session_id)}
 
 
-@router.post("/auth/google/fixture/authorize")
+@router.post("/auth/google/fixture/authorize", response_model=OAuthCode)
 async def oauth_authorize(request: Request, body: OAuthAuthorize) -> dict[str, str]:
     grant = fixtures(request).authorize(protect(request), body.state, body.email)
     if grant is None:
@@ -398,7 +415,7 @@ def invalid_oauth() -> IdentityError:
     )
 
 
-@router.post("/auth/google/callback")
+@router.post("/auth/google/callback", response_model=OAuthResult)
 async def oauth_callback(
     request: Request, response: Response, body: OAuthCallback
 ) -> dict[str, str]:

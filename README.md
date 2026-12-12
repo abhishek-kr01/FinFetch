@@ -38,6 +38,10 @@ Open [the local foundation page](http://127.0.0.1:3000). Next.js forwards browse
 
 For local M1C testing, set `FINFETCH_AUTH_FIXTURES=true` in the backend environment and use the exact loopback frontend URL in `FINFETCH_APP_ORIGIN`. Use a synthetic email ending in `@example.test` and a synthetic password. Open verification and recovery links using **Open local test message** in the same browser. **Continue with Google (local test)** uses a mock identity and does not contact Google. Restarting FastAPI clears the in-memory test inbox and pending Google flows. Account records and sessions persist in the selected V2 test database. Use an isolated database for fixture accounts.
 
+### Account cleanup
+
+After confirming the configured V2 database and its migration status, run one bounded batch from `backend/` with `uv run --locked python -m finfetch.identity.purge --limit 25`. The command processes queued, confirmed deletions. It reports counts only. A failed validation returns a nonzero exit status. For hosted use, follow the [M1D provider and staging gates](docs/PROJECT_STATUS.md#m1d-integration-verification).
+
 ## Verification
 
 From `backend/`, run:

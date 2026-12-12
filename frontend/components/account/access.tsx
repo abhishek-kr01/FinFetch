@@ -108,7 +108,7 @@ export function AccountAccess({ step }: { step: AccountStep }) {
     await action.run(async () => {
       if (step === "sign-in") {
         redirectAfterSignIn(
-          await auth.mutate<AccountProfile>("/auth/login", { email, password }),
+          await auth.mutate("/auth/login", { email, password }),
         );
       } else if (step === "create") {
         await auth.mutate("/auth/register", {
@@ -126,10 +126,9 @@ export function AccountAccess({ step }: { step: AccountStep }) {
       } else if (step === "verify" || step === "reset") {
         try {
           if (step === "verify") {
-            const result = await auth.mutate<{ signed_in: boolean }>(
-              "/auth/verify",
-              { token: fragment },
-            );
+            const result = await auth.mutate("/auth/verify", {
+              token: fragment,
+            });
             go(
               result.signed_in
                 ? `/account/welcome?next=${encodeURIComponent(destination)}`
@@ -153,10 +152,9 @@ export function AccountAccess({ step }: { step: AccountStep }) {
 
   function startGoogle() {
     void action.run(async () => {
-      const { state } = await auth.mutate<{ state: string }>(
-        "/auth/google/start",
-        { intent: "sign-in" },
-      );
+      const { state } = await auth.mutate("/auth/google/start", {
+        intent: "sign-in",
+      });
       go(
         `/account/google?next=${encodeURIComponent(destination)}#state=${state}`,
       );
@@ -168,14 +166,14 @@ export function AccountAccess({ step }: { step: AccountStep }) {
     const email = value(new FormData(event.currentTarget), "email");
     await action.run(async () => {
       try {
-        const { code } = await auth.mutate<{ code: string }>(
-          "/auth/google/fixture/authorize",
-          { state: fragment, email },
-        );
-        const { status } = await auth.mutate<{ status: string }>(
-          "/auth/google/callback",
-          { state: fragment, code },
-        );
+        const { code } = await auth.mutate("/auth/google/fixture/authorize", {
+          state: fragment,
+          email,
+        });
+        const { status } = await auth.mutate("/auth/google/callback", {
+          state: fragment,
+          code,
+        });
         if (status === "linked") go("/settings?notice=linked");
         else if (status === "delete_confirm") go("/settings?confirm=delete");
         else go(`/account/welcome?next=${encodeURIComponent(destination)}`);
@@ -189,7 +187,7 @@ export function AccountAccess({ step }: { step: AccountStep }) {
   function openFixture() {
     void action.run(async () => {
       const purpose = step === "forgot" ? "reset" : "verify";
-      const { link } = await auth.mutate<{ link: string | null }>(
+      const { link } = await auth.mutate(
         `/auth/fixture/message?purpose=${purpose}`,
       );
       if (link) {

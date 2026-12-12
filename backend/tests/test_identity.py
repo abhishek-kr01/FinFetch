@@ -105,6 +105,32 @@ def test_fixture_configuration_rejects_a_hosted_origin() -> None:
         )
 
 
+def test_openapi_describes_account_success_and_problem_contracts() -> None:
+    app = create_app(
+        Settings(
+            app_env="test",
+            database_url=SecretStr("postgresql+asyncpg://localhost/scratch"),
+        )
+    )
+    paths = app.openapi()["paths"]
+    expected = {
+        ("/auth/context", "get", "200"): "BrowserContext",
+        ("/auth/login", "post", "200"): "Profile",
+        ("/auth/register", "post", "202"): "CheckEmail",
+        ("/auth/verify", "post", "200"): "VerificationResult",
+        ("/auth/google/callback", "post", "200"): "OAuthResult",
+        ("/me", "delete", "202"): "DeletionResult",
+        ("/me", "delete", "403"): "Problem",
+        ("/auth/login", "post", "429"): "Problem",
+    }
+    for (path, method, status), name in expected.items():
+        response = paths["/api/v1" + path][method]["responses"][status]
+        assert (
+            response["content"]["application/json"]["schema"]["$ref"]
+            == f"#/components/schemas/{name}"
+        )
+
+
 def test_fixture_routes_default_to_disabled() -> None:
     settings = Settings(
         app_env="test",
@@ -116,6 +142,7 @@ def test_fixture_routes_default_to_disabled() -> None:
             "fixtures": False,
             "csrf": "",
             "account": None,
+            "session_scope": None,
         }
         assert (
             client.post("/api/v1/auth/fixture/message?purpose=verify").status_code
