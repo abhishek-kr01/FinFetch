@@ -26,6 +26,16 @@ const backendOrigin = (() => {
 /** @type {import("next").NextConfig} */
 const config = {
   poweredByHeader: false,
+  async headers() {
+    const headers = [
+      { key: "Cache-Control", value: "private, no-store" },
+      { key: "Referrer-Policy", value: "no-referrer" },
+    ];
+    return [
+      { source: "/account/:path*", headers },
+      { source: "/settings", headers },
+    ];
+  },
   async rewrites() {
     return [
       {

@@ -44,7 +44,7 @@ function readTheme(): Theme {
   return theme === "light" || theme === "dark" ? theme : "system";
 }
 
-function selectTheme(theme: Theme) {
+export function selectTheme(theme: Theme) {
   applyTheme(theme);
   try {
     window.localStorage.setItem(themeKey, theme);
@@ -54,9 +54,17 @@ function selectTheme(theme: Theme) {
   window.dispatchEvent(new Event(changed));
 }
 
-export function ThemeOptions() {
+export function ThemeOptions({
+  value,
+  onChange,
+}: { value?: Theme; onChange?: (theme: Theme) => void } = {}) {
   const id = useId();
-  const selected = useSyncExternalStore(subscribe, readTheme, () => "system");
+  const deviceTheme = useSyncExternalStore(
+    subscribe,
+    readTheme,
+    () => "system",
+  );
+  const selected = value ?? deviceTheme;
 
   return (
     <fieldset className="min-w-0">
@@ -75,7 +83,7 @@ export function ThemeOptions() {
               name={id}
               value={theme}
               checked={selected === theme}
-              onChange={() => selectTheme(theme)}
+              onChange={() => (onChange ?? selectTheme)(theme)}
             />
             {selected === theme && <span aria-hidden="true">✓</span>}
             {themeLabels[theme]}

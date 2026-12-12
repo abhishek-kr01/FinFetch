@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     app_origin: str = "http://127.0.0.1:3000"
     database_url: SecretStr
     log_level: Literal["INFO", "WARNING", "ERROR"] = "INFO"
+    auth_fixtures: bool = False
 
     @property
     def database(self) -> URL:
@@ -56,6 +57,13 @@ class Settings(BaseSettings):
                 and self.app_origin.rstrip("/") == f"{origin.scheme}://{origin.netloc}"
                 and (self.app_env in ("local", "test") or origin.scheme == "https")
             ):
+                if self.auth_fixtures and (
+                    self.app_env not in ("local", "test")
+                    or origin.hostname not in ("localhost", "127.0.0.1", "::1")
+                ):
+                    raise ValueError(
+                        "Account fixtures require local/test and a loopback app origin"
+                    )
                 return
         except ValueError:
             pass

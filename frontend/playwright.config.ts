@@ -32,6 +32,7 @@ export default defineConfig({
   webServer: [
     {
       cwd: "../backend",
+      env: { FINFETCH_APP_ENV: "test", FINFETCH_AUTH_FIXTURES: "true" },
       command: `uv run --locked uvicorn finfetch.main:create_app --factory --host 127.0.0.1 --port ${backendPort} --no-access-log`,
       url: `${backend}/health/ready`,
     },

@@ -69,6 +69,15 @@
 }
 
 @layer components {
+  .account-link {
+    display: inline-flex;
+    min-height: 2.75rem;
+    align-items: center;
+    color: var(--brand);
+    text-decoration: underline;
+    text-underline-offset: 0.18em;
+  }
+
   .control {
     display: inline-flex;
     min-height: 2.75rem;

@@ -1,8 +1,8 @@
 # FinFetch V2 project status
 
-**Updated 10 December 2026**
+**Updated 12 December 2026**
 
-M0A closure, M0B findings, M1A closure and System Design reconciliation, and M1B implementation and local verification are owner-approved. The owner authorized the local M1B commit on `dev`. Credential rotation, V1 deployment and history disposition, and V1 tag approval remain open.
+M0A closure, M0B findings, M1A closure and System Design reconciliation, and M1B implementation and local verification are owner-approved. M1B is committed locally on `dev`. Both M1C Stitch passes and the targeted Pass 1 additions are owner-approved. M1C changes are local and pending review. Credential rotation, V1 deployment and history disposition, and V1 tag approval remain open.
 
 ## Source of truth
 
@@ -23,7 +23,7 @@ M0A closure, M0B findings, M1A closure and System Design reconciliation, and M1B
 | M0B · Feasibility | Owner-approved | Dated rights register, US then India evidence, Gemini and infrastructure experiments. Keep unresolved capabilities gated. |
 | M1A · Engineering foundation | Owner-approved | Independent locked V2 applications, isolated PostgreSQL, health integration, browser smoke tests, workflow review and reconciled System Design. Hosted CI has not run. |
 | M1B · Design system and shells | Owner-approved | Approved component and shell references, responsive public shell, signed-in shell variant, and local verification evidence below. |
-| M1C · Account lifecycle | Pending | Accepted M1B and account design, isolated test mail, and validated OAuth settings. |
+| M1C · Account lifecycle | Implemented locally. Awaiting review. | See local implementation and verification below. Live mail and Google OAuth remain gated. |
 | M1D · Integration baseline | Pending | Accepted account contract and approved staging scope. |
 | M2 · Data engine | Pending | Accepted M1 and dataset rights and capabilities. |
 | M3 · Core research | Pending | Accepted M2 contracts and approved incremental designs. |
@@ -63,7 +63,7 @@ The three documents were copied from the Desktop originals with matching SHA-256
 | Engineering after approval | Apply V1 maintenance fixes if needed, and verify ownership, supported dependencies and secure configuration. The V2 tree retires the affected runtime files and tracked bytecode. | Required for any maintained public V1 instance. Preserved V1 history still contains the disclosed credentials. |
 | Engineering (M2) and project owner | Retry authorized SEC integration in an approved environment and record free US equity-price evidence first, then India. Verify separately any public display, redistribution, storage, derivation, export or AI rights. Seek approval for a reduced release or demo if necessary. | SEC integration returned 403 in M0B. Public price-driven research remains blocked in both markets. |
 | Engineering (M1C, M1D and M6) and project owner | Verify transactional delivery and Google OAuth. Confirm the free model quota, rights for approved public documents, private-file policy and a permitted grounding option. | Private AI document processing and native web grounding remain disabled. Real mail and OAuth remain release gates. |
-| Project owner | Review M1C designs and separately authorize any remote Git activity and free staging. | Hosted CI and hosting verification await authorized Git and staging activity. |
+| Project owner | Review M1C implementation and separately authorize any commit, the start of M1D, any remote Git activity and free staging. | Hosted CI and hosting verification await authorized Git and staging activity. |
 
 ## M0B findings and verification
 
@@ -136,6 +136,47 @@ The public shell exposes Home and labels Explore and News unavailable. Direct re
 The Playwright-managed server wrapper hung during teardown in the Windows sandbox. The same suite exited successfully with directly managed loopback servers, and that scratch PostgreSQL instance stopped cleanly. The earlier disposable database processes were stopped afterward. Hosted CI, screen-reader testing and authentication integration were outside this local verification.
 
 **Owner decision.** The M1B implementation and verification are accepted. The owner authorized the local M1B commit and the start of M1C with an account design review before affected UI work. Integration verification remains M1D.
+
+**Local M1B commit.** `5fd9e5e5758942f14135962bf0c770a05792e9cc` on `dev`. Commit review reran the production build, TypeScript, lint, formatting, and all five unit cases. The updated npm audit, staged whitespace check and redacted working-tree and index scans passed. The previously accepted 10-case browser evidence applies to the identical application code. The commit was clean before M1C documentation work.
+
+## M1C authentication and account design
+
+**Dependencies.** Extend the existing FastAPI modular monolith with an identity module and incremental Alembic migrations on fresh PostgreSQL. Reuse the same-origin API rewrite, problem responses and M1B shell. Plan for an audited Argon2id library, an established OIDC verifier, and promotion of the existing HTTPX development dependency only when provider transport needs it. Start local tests with isolated mail and OAuth fixtures. No provider setup or new runtime dependency was added during design.
+
+| Stitch pass | Scope |
+| --- | --- |
+| 1 · Account access and recovery | Owner-approved. Reviewed all four Account Access & Recovery HTML exports for desktop (1440 px) and phone (390 px) in Light and Dark. Exports include the approved 23 color roles and Geist, sign-in and registration examples, generic account and recovery feedback, email verification/resend, reset, expiry, and provider failure references. Desktop sheets annotate tablet and 320 px reflow. [FinFetch Stitch project](https://stitch.google.com/projects/9844957081966446609) |
+| 2 · Account management | Owner-approved, including the targeted Pass 1 additions. Reviewed the four Account Management HTML exports at 1440 px and 390 px in Light and Dark, alongside the four Pass 1 exports. The companion specimens cover the email-only recovery request, separate link-open verification, fresh-link and Google return actions, and compact registration and new-password forms. The account sheets cover the menu, welcome, settings, sign-out, security, active sessions, and deletion. Specific loading, provider and deletion states are represented by compact specimens or annotations. [FinFetch Stitch project](https://stitch.google.com/projects/9844957081966446609) |
+
+| Pass 1 review finding | Design handoff |
+| --- | --- |
+| The standalone forgot-password request form is missing. Desktop shows a new-password form and a generic acknowledgement. Phone shows the acknowledgement but omits the reset form and the Create account entry and form. | Add the email-only request form and responsive specimens for registration and reset using the approved card. Keep the generic acknowledgement and explicit retry on service-wide outage. |
+| The inbox reminder places Verify email beside Resend. The Google return and linking fallback, and some invalid-link recovery actions, appear as annotations. | Show inbox/reminder with Resend and a separate link-open confirmation with Verify email. Use the shared card to show a fresh-link action for invalid or expired links and a safe return-to-sign-in state for a Google cancellation or collision. |
+| The desktop Back to public Explore link targets a gated destination. Password rules and cooldown durations appear as fixed values. The Google specimen uses an inline redraw with FinFetch styling. | Use Home unless the original destination is permitted and available. Derive password guidance and timers from the eventual server policy. Use the official Google button assets or approved treatment when configured. Keep provider states disabled until live verification. [Google button guidelines](https://developers.google.com/identity/branding-guidelines) |
+
+Static review confirms the layout and token references and identifies the missing variants above. Browser reflow, keyboard, autofill, screen-reader behavior, and provider behavior remain implementation checks.
+
+**Design defaults for review.** A limited unverified session may complete verification, resend or sign out. Verified sessions and ownership are required for private research and AI. Recommend fresh sign-in after reset and atomic revocation of existing sessions and outstanding reset tokens. Use generic responses for public recovery/resend and a reusable safe next step for registration conflicts. Email links open a confirmation or reset form. Consume tokens only on the explicit protected action so a mail scanner's GET cannot use the link. Use bounded post-commit email with rate-limited resend. Keep raw tokens out of logs, persistent jobs and client storage. Keep one-time OAuth state, PKCE and nonce checks and exact same-origin callback binding. Key Google identity by issuer and subject. Require explicit authenticated linking for email collisions and independent email proof when Google is not authoritative. Preserve only an allowlisted local return destination. [System Design §§6.2 and 7](FinFetch_V2_System_Design.md#7-identity-authorization-and-account-flows-m1c)
+
+| Live provider | Verified documentation and outstanding project checks |
+| --- | --- |
+| Resend transactional email | The published free quota is 100 sends per day and 3,000 transactional emails per month. Sending to ordinary third-party recipients requires a verified owned sender domain or subdomain and DNS control. The shared test sender is limited to the account holder for real inbox delivery. Before enabling, confirm an already-owned domain, publish and verify SPF/DKIM, use a domain-scoped sending key in runtime secrets, keep tracking and paid overages off, and test that verification/reset messages arrive and links work in authorized inboxes. Confirm quota and sender status in the actual account. [Pricing](https://resend.com/pricing) · [Domain requirements](https://resend.com/docs/dashboard/domains/introduction) · [Testing restriction](https://resend.com/docs/api-reference/errors) |
+| Google web OAuth / OIDC | Use an owner-controlled Web application client, exact same-origin callback such as `http://127.0.0.1:3000/api/v1/auth/google/callback` for the approved loopback setup, and a separately agreed HTTPS callback for hosted use. Keep the client secret server-side. Scope to `openid email profile` and avoid offline access. Google's Testing exception for the basic scopes differs from public production branding. Confirm the actual project audience, consent details, approved domains and branding verification requirements before external use. A production homepage and privacy link must meet Google's requirements. Verify a real callback, denial, safe account linking and cookie behavior before enabling. [Web OAuth](https://developers.google.com/identity/protocols/oauth2/web-server) · [OIDC](https://developers.google.com/identity/openid-connect/openid-connect) · [Audience](https://support.google.com/cloud/answer/15549945) · [Branding](https://support.google.com/cloud/answer/15549049) · [Homepage requirements](https://support.google.com/cloud/answer/13807376) |
+
+**Release verification to schedule.** Session fixation, expiry and revocation, cross-account access, Origin and CSRF checks, token scope/expiry/single use, enumeration-safe responses, quota and throttle behavior, OAuth callback and linking failures, no-store responses and sign-out data cleanup. Provider documentation was reviewed. Neither live account was configured, no external emails were sent, and no OAuth flow was started. Real mail, OAuth, hosted CI and the earlier V1, market-data and AI blockers remain open.
+
+### M1C local implementation
+
+- Email/password registration, limited unverified sign-in, explicit verification and resend, password recovery, first-visit welcome, and sign-out use the approved compact forms and shell. Recovery responds generically, and resetting a password requires fresh sign-in. Account settings support name, theme, the stored alert-email preference, password change, explicit linking of a synthetic Google identity, session revocation and sign-out everywhere.
+- Alembic revision `0002_identity` adds account, identity, session, token and rate-limit records. Passwords use Argon2id. Opaque session and account-token digests stay server-side. Browser mutations check same-origin and session-bound CSRF, private actions require a verified session and ownership, and verification/reset links expire and are consumed once. Deletion requires confirmation and reauthentication, revokes sessions immediately, and queues cleanup. A purge worker and verification of final cleanup remain open.
+- The in-memory mail and Google simulations are off by default and confined to local or test loopback configuration, using synthetic `@example.test` accounts. Live integrations remain disabled. No Google or Resend credential was needed and no requests were sent to either provider. Optional watchlist setup, alert delivery, telemetry and market features stay unavailable. Session rows show last activity and identify the current session without collecting precise locations.
+- The implementation uses a 15-character password minimum and a 256-character input bound. Verification links last 24 hours, reset links 30 minutes, and sessions have 7-day idle and 30-day absolute expiry. The local Google action is identified as a fixture. The live button and provider handling remain gated.
+
+**Local verification.** Upgraded isolated PostgreSQL from `0001_foundation` to `0002_identity` and ran `alembic check` with no drift. All 15 pytest cases passed, covering fixture isolation, HTTPS cookie flags, password rotation and recovery, CSRF and origin checks, session ownership and expiry, rate limits, token purpose/replay, OAuth state and explicit linking, and reauthenticated deletion. Ruff, mypy, and the 66-package uv lock check passed. npm and pip-audit reported no known advisories. The redacted source scan found no secrets. The backend suite emitted the existing Starlette TestClient/HTTPX deprecation warning.
+
+The production build and TypeScript, ESLint and Prettier checks passed. All five Vitest cases and all 15 Chromium cases passed against the production frontend and isolated PostgreSQL. Browser coverage includes registration, email verification and recovery, Google fixture sign-in and deletion reauthentication, settings, keyboard focus and dialogs, plus the M1A/M1B regressions. Checked Light and Dark at representative 320, 390, 768 and 1440 px layouts. Axe reported zero violations in the scanned states. Hosted CI, manual screen-reader coverage and live provider checks remain open. The isolated database stopped cleanly, and an index and artifact review found no staged files or generated artifacts eligible for Git.
+
+**Next approval gate.** Review the uncommitted M1C changes before authorizing a commit or M1D. Live email, Google OAuth and earlier security and feasibility blockers remain open.
 
 ## Phase update format
 

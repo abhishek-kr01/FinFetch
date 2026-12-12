@@ -19,5 +19,11 @@ export default async function RestrictedPage({
   const destination = restricted.find((item) => item.id === section);
   if (!destination) notFound();
 
-  return <AppShell title="Access denied" restricted={destination.label} />;
+  return (
+    <AppShell
+      title="Access denied"
+      restricted={destination.label}
+      destination={destination.href}
+    />
+  );
 }

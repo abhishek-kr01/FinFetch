@@ -148,10 +148,8 @@ test("known private routes show denied and unknown routes return 404", async ({
     ).toBeVisible();
     await expect(main.getByText(`Sign in to open ${label}.`)).toBeVisible();
   }
-  await page.getByRole("main").getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("dialog", { name: "Sign in" })).toContainText(
-    "Sign-in is unavailable.",
-  );
+  await page.getByRole("main").getByRole("link", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   await checkAccessibility(page);
   const response = await page.goto("/unknown-page");
   expect(response?.status()).toBe(404);

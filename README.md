@@ -1,6 +1,6 @@
 # FinFetch V2
 
-FinFetch is a financial research workspace for US and Indian markets. The M1A build on `dev` exposes service health and synthetic-mode capabilities for engineering verification.
+FinFetch is a financial research workspace for US and Indian markets. The build on `dev` exposes service health, synthetic-mode capabilities and opt-in local account flows.
 
 Start with [PROJECT_STATUS.md](docs/PROJECT_STATUS.md) for the current phase and [AGENTS.md](AGENTS.md) for engineering rules. The [PRD](docs/FinFetch_V2_PRD.md), [TRD](docs/FinFetch_V2_TRD.md), [System Design](docs/FinFetch_V2_System_Design.md) and [roadmap](docs/FinFetch_V2_Implementation_Roadmap.md) define requirements, architecture and delivery.
 
@@ -35,6 +35,8 @@ Open [the local foundation page](http://127.0.0.1:3000). Next.js forwards browse
 - `GET /api/v1/health/live` reports process liveness. `GET /api/v1/health/ready` requires PostgreSQL at the current Alembic heads. Unversioned aliases serve operational probes.
 - `GET /api/v1/capabilities` reports synthetic mode and disabled market/AI capabilities. `/docs` and `/openapi.json` are available directly on the local backend.
 - API failures return a stable code, safe message and request ID. Use the ID to correlate sanitized application logs. Keep Uvicorn access logging disabled to avoid logging request URLs.
+
+For local M1C testing, set `FINFETCH_AUTH_FIXTURES=true` in the backend environment and use the exact loopback frontend URL in `FINFETCH_APP_ORIGIN`. Use a synthetic email ending in `@example.test` and a synthetic password. Open verification and recovery links using **Open local test message** in the same browser. **Continue with Google (local test)** uses a mock identity and does not contact Google. Restarting FastAPI clears the in-memory test inbox and pending Google flows. Account records and sessions persist in the selected V2 test database. Use an isolated database for fixture accounts.
 
 ## Verification
 

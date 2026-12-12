@@ -8,6 +8,9 @@ import {
   type Destination,
 } from "@/components/shell-navigation";
 import { ThemeOptions } from "@/components/theme-options";
+import { useAccount } from "@/components/account/provider";
+import { Feedback, useAction } from "@/components/account/controls";
+import { signInFor } from "@/lib/account-navigation";
 
 type Panel = "menu" | "search" | "account";
 const homeOnly: readonly Destination[] = ["home"];
@@ -19,6 +22,7 @@ export function AppShell({
   account,
   enabled = homeOnly,
   restricted,
+  destination = "/",
 }: {
   title: string;
   current?: Destination;
@@ -26,7 +30,13 @@ export function AppShell({
   account?: { name: string };
   enabled?: readonly Destination[];
   restricted?: string;
+  destination?: string;
 }) {
+  const auth = useAccount();
+  const signedInUser = auth?.data?.account;
+  const visibleAccount = signedInUser ?? account;
+  const verified = signedInUser?.verified ?? Boolean(account);
+  const signOut = useAction();
   const [panel, setPanel] = useState<Panel | null>(null);
   const [query, setQuery] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
@@ -38,7 +48,7 @@ export function AppShell({
       ? "Menu"
       : panel === "search"
         ? "Search"
-        : account
+        : visibleAccount
           ? "Account"
           : "Sign in";
 
@@ -136,7 +146,7 @@ export function AppShell({
           <span>Search symbols or filings</span>
         </button>
 
-        {account ? (
+        {visibleAccount ? (
           <button
             type="button"
             className="control hidden sm:inline-flex lg:hidden"
@@ -146,14 +156,12 @@ export function AppShell({
             Account
           </button>
         ) : (
-          <button
-            type="button"
+          <Link
             className="control col-start-2 row-start-1 sm:col-start-3 lg:col-start-2"
-            aria-haspopup="dialog"
-            onClick={() => setPanel("account")}
+            href={signInFor(destination)}
           >
             Sign in
-          </button>
+          </Link>
         )}
       </header>
 
@@ -161,19 +169,19 @@ export function AppShell({
         <div className="px-3">{wordmark}</div>
         <ShellNavigation
           current={current}
-          signedIn={Boolean(account)}
+          signedIn={verified}
           enabled={enabled}
         />
         <div className="shell-divider mt-auto space-y-3 border-t pt-4">
           <ThemeOptions />
-          {account && (
+          {visibleAccount && (
             <button
               type="button"
               className="control w-full wrap-anywhere"
               aria-haspopup="dialog"
               onClick={() => setPanel("account")}
             >
-              {account.name} · Account
+              {visibleAccount.name} · Account
             </button>
           )}
         </div>
@@ -184,22 +192,32 @@ export function AppShell({
         tabIndex={-1}
         className="min-w-0 space-y-4 p-4 sm:p-6 lg:col-start-2 lg:row-start-2 lg:p-8"
       >
-        <h1>{title}</h1>
+        <h1>{restricted && verified ? restricted : title}</h1>
         {restricted ? (
           <PageState
             action={
-              <button
-                type="button"
-                className="control"
-                data-variant="primary"
-                aria-haspopup="dialog"
-                onClick={() => setPanel("account")}
-              >
-                Sign in
-              </button>
+              verified ? (
+                <Link className="control" href="/">
+                  Back to Home
+                </Link>
+              ) : (
+                <Link
+                  className="control"
+                  data-variant="primary"
+                  href={
+                    signedInUser ? "/account/verify" : signInFor(destination)
+                  }
+                >
+                  {signedInUser ? "Verify email" : "Sign in"}
+                </Link>
+              )
             }
           >
-            Sign in to open {restricted}.
+            {verified
+              ? `${restricted} is unavailable.`
+              : signedInUser
+                ? `Verify your email to open ${restricted}.`
+                : `Sign in to open ${restricted}.`}
           </PageState>
         ) : (
           children
@@ -228,19 +246,19 @@ export function AppShell({
           <div className="mt-4 space-y-6">
             <ShellNavigation
               current={current}
-              signedIn={Boolean(account)}
+              signedIn={verified}
               enabled={enabled}
               onNavigate={closePanel}
             />
             <div className="shell-divider space-y-3 border-t pt-4">
               <ThemeOptions />
-              {account && (
+              {visibleAccount && (
                 <button
                   type="button"
                   className="control w-full wrap-anywhere"
                   onClick={() => setPanel("account")}
                 >
-                  {account.name} · Account
+                  {visibleAccount.name} · Account
                 </button>
               )}
             </div>
@@ -290,12 +308,38 @@ export function AppShell({
             </p>
           </div>
         )}
-        {panel === "account" && (
-          <p className="secondary-text mt-4 text-sm">
-            {account
-              ? "Account settings are unavailable."
-              : "Sign-in is unavailable."}
-          </p>
+        {panel === "account" && signedInUser && (
+          <div className="mt-4 space-y-3">
+            <p className="secondary-text text-sm wrap-anywhere">
+              {signedInUser.email}
+            </p>
+            <Feedback error>{signOut.error}</Feedback>
+            <div className="flex flex-wrap gap-2">
+              <Link
+                className="control"
+                onClick={closePanel}
+                href={verified ? "/settings" : "/account/verify"}
+              >
+                {verified ? "Settings" : "Verify email"}
+              </Link>
+              <button
+                className="control"
+                type="button"
+                disabled={signOut.busy}
+                onClick={() => {
+                  void signOut.run(async () => {
+                    await auth?.mutate("/auth/logout");
+                    // Use a full navigation so no signed-in state remains in the router.
+                    window.location.assign(
+                      new URL("/", window.location.origin),
+                    );
+                  });
+                }}
+              >
+                {signOut.busy ? "Signing out…" : "Sign out"}
+              </button>
+            </div>
+          </div>
         )}
       </dialog>
     </div>
