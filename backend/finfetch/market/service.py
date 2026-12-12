@@ -19,6 +19,7 @@ from finfetch.market.models import (
     Exchange,
     Instrument,
     Issuer,
+    Market,
     Provider,
 )
 from finfetch.market.models import InstrumentSymbol as Symbol
@@ -29,22 +30,22 @@ class CatalogUnavailable(Exception):
     """The requested catalog operation is unavailable in the approved scope."""
 
 
+def local_catalog_enabled(settings: Settings) -> bool:
+    return settings.app_env in ("local", "test") and urlsplit(
+        settings.app_origin
+    ).hostname in ("localhost", "127.0.0.1", "::1")
+
+
 async def require_catalog_right(
     db: AsyncSession, settings: Settings, scope: CatalogScope, operation: Operation
 ) -> Right:
     # M2A's only activated entitlement is local/test synthetic data.
-    if (
-        settings.app_env not in ("local", "test")
-        or urlsplit(settings.app_origin).hostname
-        not in ("localhost", "127.0.0.1", "::1")
-        or operation
-        not in (
-            Operation.FETCH,
-            Operation.STORE,
-            Operation.CACHE,
-            Operation.PRIVATE_DISPLAY,
-            Operation.DERIVE,
-        )
+    if not local_catalog_enabled(settings) or operation not in (
+        Operation.FETCH,
+        Operation.STORE,
+        Operation.CACHE,
+        Operation.PRIVATE_DISPLAY,
+        Operation.DERIVE,
     ):
         raise CatalogUnavailable
 
@@ -100,18 +101,33 @@ async def fetch_catalog(
         raise CatalogUnavailable
 
     snapshot = await provider.list_instruments(scope.market, scope.exchange_mic)
-    exchanges = set(
-        await db.scalars(
-            select(Exchange.mic).where(Exchange.market_code == scope.market)
-        )
+    await validate_catalog(db, scope, snapshot)
+    return snapshot, right
+
+
+async def validate_catalog(
+    db: AsyncSession, scope: CatalogScope, snapshot: CatalogSnapshot
+) -> None:
+    venues = await db.execute(
+        select(Exchange.mic, Market.currency)
+        .join(Market, Market.code == Exchange.market_code)
+        .where(Exchange.market_code == scope.market)
     )
+    currencies = {mic: currency for mic, currency in venues}
     if (
         snapshot.data_mode != "synthetic"
         or snapshot.market != scope.market
         or snapshot.exchange_mic != scope.exchange_mic
-        or not snapshot.source_ref.strip()
+        or not snapshot.source_ref.startswith("finfetch:synthetic:")
+        or len(snapshot.source_ref) > 200
+        or len(snapshot.listings) > 500
         or any(
-            row.exchange_mic not in exchanges
+            row.exchange_mic not in currencies
+            or row.currency != currencies[row.exchange_mic]
+            or not re.fullmatch(r"[A-Z0-9][A-Z0-9.&-]{0,31}", row.symbol)
+            or not row.issuer_name.startswith("Synthetic ")
+            or len(row.issuer_name) > 200
+            or (row.valid_to is not None and row.valid_to <= row.valid_from)
             or (
                 scope.exchange_mic is not None
                 and row.exchange_mic != scope.exchange_mic
@@ -120,7 +136,6 @@ async def fetch_catalog(
         )
     ):
         raise CatalogUnavailable
-    return snapshot, right
 
 
 async def resolve_symbol(

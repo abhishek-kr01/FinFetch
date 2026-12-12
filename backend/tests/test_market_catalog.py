@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -71,15 +72,27 @@ async def seed_catalog(
     currency = "USD" if market == "US" else "INR"
     venues = ("XNAS", "XNYS") if market == "US" else ("XNSE", "XBOM")
     timezone = "America/New_York" if market == "US" else "Asia/Kolkata"
-    db.add(Market(code=market, name=market, currency=currency))
-    await db.flush()
-    db.add_all(
-        Exchange(
-            mic=mic, market_code=market, name=mic, timezone=timezone, calendar_id=mic
-        )
-        for mic in venues
+    await db.execute(
+        insert(Market)
+        .values(code=market, name=market, currency=currency)
+        .on_conflict_do_nothing()
     )
-    await db.flush()
+    await db.execute(
+        insert(Exchange)
+        .values(
+            [
+                {
+                    "mic": mic,
+                    "market_code": market,
+                    "name": mic,
+                    "timezone": timezone,
+                    "calendar_id": mic,
+                }
+                for mic in venues
+            ]
+        )
+        .on_conflict_do_nothing()
+    )
     dataset = Dataset(
         provider_key=FIXTURE_PROVIDER.key,
         key=f"instruments-{market.lower()}",

@@ -44,6 +44,28 @@ For local M1C testing, set `FINFETCH_AUTH_FIXTURES=true` in the backend environm
 
 After confirming the configured V2 database and its migration status, run one bounded batch from `backend/` with `uv run --locked python -m finfetch.identity.purge --limit 25`. The command processes queued, confirmed deletions. It reports counts only. A failed validation returns a nonzero exit status. For hosted use, follow the [M1D provider and staging gates](docs/PROJECT_STATUS.md#m1d-integration-verification).
 
+### Synthetic catalog ingestion
+
+Use a separate disposable V2 PostgreSQL database, apply `uv run --locked alembic upgrade head`, and use a loopback app origin in local or test mode. From `backend/`, seed the synthetic configuration and run one bounded window per market.
+
+```text
+uv run --locked python -m finfetch.market.worker seed
+uv run --locked python -m finfetch.market.worker enqueue --market US --start 2020-01-01 --through 2024-07-01 --backfill
+uv run --locked python -m finfetch.market.worker run
+uv run --locked python -m finfetch.market.worker enqueue --market IN --start 2020-01-01 --through 2024-07-01 --backfill
+uv run --locked python -m finfetch.market.worker run
+```
+
+Choose a new window for an incremental job and omit `--backfill`. Matching dataset, target and window use one durable job key. The worker reports outcome counts and respects provider cooldowns. Run it again when a deferred job is due. Seeding preserves existing rights and flags. The seeded local rights expire after 30 days and retained catalog rows are eligible for reads for 24 hours after ingestion. No scheduler runs on application startup.
+
+### SEC EDGAR access probe
+
+After the owner designates and authorizes a project contact mailbox, set `FINFETCH_SEC_CONTACT_EMAIL` in the process environment or ignored `backend/.env.v2`. The public endpoints require no API key. The probe sends the contact in the SEC-declared `User-Agent`, makes up to two sequential requests, stops on a denial, and prints counts or a sanitized failure code. It stores no response data and is separate from worker scheduling. [SEC declared-agent and fair-access policy](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data)
+
+```text
+uv run --locked python -m finfetch.market.sec_probe --cik 1045810 --live
+```
+
 ## Verification
 
 From `backend/`, run:

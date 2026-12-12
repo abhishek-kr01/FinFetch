@@ -2,7 +2,7 @@
 
 **Updated 12 December 2026**
 
-M0A, M0B, M1A–M1D and M2 discovery are owner-approved. M1D is committed locally on `dev`. M2A implements the synthetic catalog and permission checks and is awaiting review. Credential rotation, V1 deployment and history disposition, and V1 tag approval remain open.
+M0A, M0B, M1A–M1D, M2 discovery and M2A are owner-approved. M2A is committed locally on `dev`. M2B implements synthetic ingestion and is awaiting review. Credential rotation, V1 deployment and history disposition, and V1 tag approval remain open.
 
 ## Source of truth
 
@@ -25,7 +25,7 @@ M0A, M0B, M1A–M1D and M2 discovery are owner-approved. M1D is committed locall
 | M1B · Design system and shells | Owner-approved | Approved component and shell references, responsive public shell, signed-in shell variant, and local verification evidence below. |
 | M1C · Account lifecycle | Owner-approved and committed locally | `6b78746` on `dev`. Live mail and Google OAuth remain gated. |
 | M1D · Integration baseline | Owner-approved and committed locally | `360b067` on `dev`. Live provider checks and hosted CI depend on approval and setup. |
-| M2 · Data engine | Discovery approved. M2A implemented and awaiting review. | [M2A catalog, rights and verification](#m2a-market-catalog-and-permissions). M2B and real-data activation have separate review gates. |
+| M2 · Data engine | M2A approved and committed. M2B implemented and awaiting review. | `186b83f` for M2A and [M2B ingestion evidence](#m2b-provider-adapters-and-ingestion). M2C and real-data activation require separate approval. |
 | M3 · Core research | Pending | Accepted M2 contracts and approved incremental designs. |
 | M4 · Research tools | Pending | Accepted core navigation, research data and ownership contracts. |
 | M5 · News, events and alerts | Pending | Authorized feeds/events, watchlist and notification contracts. |
@@ -278,7 +278,26 @@ The catalog adapter and service exercised invented US names first, then Indian n
 
 **Minimal provider plan.** Start with the synthetic catalog and ingestion path in the next approved phase. Qualify SEC first for actual US references, use only issuer-specific permitted references for India, and consider WDI as one shared macro source. Continue holding all price feeds. Earlier V1 credential, JWT and history disposition, live Resend/Google OAuth, hosted CI/staging, Gemini grounding and private AI blockers remain open.
 
-**Next approval gate.** Review the uncommitted M2A change. M2B requires approval before implementing ingestion and leases. Separate approval and source evidence are required before activating any real dataset.
+**Local M2A commit.** `186b83ff95f51584113f0cb7b713d3a2ec53b653` on `dev`. The 10 approved paths passed the final diff review, Ruff checks, whitespace checks, and redacted staged and publishable-source scans. The working tree was clean immediately after the commit.
+
+## M2B provider adapters and ingestion
+
+**12 December 2026 · `dev` · baseline `186b83f`.** The synthetic worker schedules catalog backfills and incremental windows by dataset, market, exchange and date range, and deduplicates identical requests in `jobs`. It leases only jobs for its adapter using `FOR UPDATE SKIP LOCKED` and checks a unique lease token before writes. Provider calls run outside database transactions under a ten-second deadline. A stale worker cannot publish after another worker reclaims its job. Matching records and successful completion commit together. Missing rights, revoked grants and incompatible payloads fail closed. Reuses the existing account-purge queue without changing its handler. [Worker and lease handling](../backend/finfetch/market/ingestion.py) · [Local commands](../README.md#synthetic-catalog-ingestion)
+
+Migration `0004_market_ingestion` adds job lease tokens, sanitized failure codes and shared per-provider minute/day counters. Backfill preserves 20% of each window, rounded up, for incremental requests. Budget deferrals consume zero attempts. The worker persists provider cooldowns, honors `Retry-After` and applies bounded jittered retries up to five attempts. Access denial and invalid responses are terminal. Expired leases are reclaimable. The local worker is invoked in bounded batches and the API does not start a scheduler. The existing HTTPX pin is now a runtime dependency for the separate SEC probe. Real capabilities and public catalog access remain disabled. [Budget checks](../backend/finfetch/market/budget.py) · [Migration](../backend/migrations/versions/0004_market_ingestion.py)
+
+**Verified locally.** All 46 backend tests passed on isolated PostgreSQL 17, including 10 ingestion cases and eight HTTP/SEC probe cases. Coverage includes multiple workers sharing one budget, incremental ticker changes, retry caps, 429 cooldowns, lease recovery, revocation during a request and account-purge regressions. Alembic passed on a clean database and on upgrade from M2A, with no schema drift. A disposable upgrade database also downgraded to M2A and upgraded again. The CLI seeded and processed US then India jobs and suppressed a duplicate. Ruff lint and formatting, mypy, eight frontend unit tests, frontend type checking, the locked dependency check, dependency audit and fully redacted source scan passed. The scratch database shut down cleanly. The existing Starlette TestClient warning remains. Hosted CI and live SEC coverage remain unverified.
+
+### M2B source qualification
+
+| Source | Verified evidence and next decision |
+| --- | --- |
+| SEC EDGAR · US | Prepared the declared-agent probe for public submissions and one typed XBRL company concept. The probe validates the CIK, reports only row counts or an error code, and stops on access denial. Mock responses passed. Live runtime access needs a declared owner-approved contact and remains unverified after the earlier 403s. **Owner action:** designate a monitored project contact mailbox, set `FINFETCH_SEC_CONTACT_EMAIL` in the backend process environment or ignored `backend/.env.v2`, and authorize using it in the SEC `User-Agent`. The public API requires no API key. [Probe setup](../README.md#sec-edgar-access-probe) · [Public API](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) · [Fair access](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data) |
+| Indian issuer references | Verified the Infosys issuer index and SEC archive for the same FY2026 Form 20-F and inspected its fiscal period in EDGAR's structured view. This supports a reference route for individual cross-listed issuers. Keep filing currency, reporting basis and market listing distinct. The NSE policy controls onward use of exchange data. India-wide fundamentals ingestion, price feeds and reuse grants remain open. [Issuer index](https://www.infosys.com/investors/reports-filings.html) · [SEC filing](https://www.sec.gov/Archives/edgar/data/1067491/000119312526270520/infy-20260331.htm) · [NSE policy](https://www.nseindia.in/static/market-data/nse-data-policy) |
+| World Bank WDI · shared macro | Public credential-free request returned HTTP 200 and 12 numeric GDP-growth observations for the US and India with zero duplicate records or series mismatches. Source revision remained 11 November 2026. This supports a later single-series macro adapter after attribution and use approval. Published frequency is annual and uptime and AI transfer remain unverified. [Indicators API](https://datahelpdesk.worldbank.org/knowledgebase/articles/889392-about-the-indicators-api) · [Series license and metadata](https://databank.worldbank.org/metadataglossary/world-development-indicators/series/NY.GDP.MKTP.KD.ZG) |
+| Equity prices | IEX qualification is deferred at the owner's direction. Free production equity prices remain blocked for both markets by coverage, reliability and use permissions. Earlier Alpha Vantage samples remain evaluation evidence. |
+
+**Next approval gate.** Review the uncommitted M2B implementation before approving M2C normalization and financial storage. Source activation still needs permission, accuracy and operating evidence. V1 credential/JWT and history disposition, live Resend/Google OAuth, hosted CI/staging, Gemini grounding and private AI processing remain open.
 
 ## Phase update format
 

@@ -200,3 +200,19 @@ class DatasetRight(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retention_seconds: Mapped[int | None]
     attribution: Mapped[str | None] = mapped_column(Text)
+
+
+class ProviderBudget(Base):
+    __tablename__ = "provider_budgets"
+    __table_args__ = (
+        CheckConstraint("minute_used >= 0 AND day_used >= 0", name="nonnegative"),
+    )
+
+    provider_key: Mapped[str] = mapped_column(
+        ForeignKey("providers.key"), primary_key=True
+    )
+    minute_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    minute_used: Mapped[int]
+    day_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    day_used: Mapped[int]
+    blocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

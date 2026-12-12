@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
@@ -33,7 +34,7 @@ class Base(DeclarativeBase):
 
 
 class Job(Base):
-    """Durable records for account cleanup and future scheduled work."""
+    """Durable records for account cleanup and market ingestion."""
 
     __tablename__ = "jobs"
     __table_args__ = (
@@ -42,6 +43,7 @@ class Job(Base):
             "state IN ('pending', 'running', 'succeeded', 'failed')", name="state"
         ),
         Index("ix_jobs_state_run_at", "state", "run_at"),
+        Index("ix_jobs_kind_state_lease", "kind", "state", "lease_until"),
     )
 
     job_key: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -53,6 +55,8 @@ class Job(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_token: Mapped[UUID | None]
+    failure_code: Mapped[str | None] = mapped_column(String(40))
     attempts: Mapped[int] = mapped_column(server_default="0")
 
 
