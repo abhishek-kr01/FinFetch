@@ -1,0 +1,221 @@
+from collections.abc import AsyncIterator
+from datetime import UTC, date, datetime
+from typing import Annotated, Literal, cast
+from urllib.parse import urlsplit
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import AwareDatetime
+
+from finfetch.api.contracts import Problem
+from finfetch.db import Database
+from finfetch.market.contracts import MarketCode
+from finfetch.market.financial_contracts import Adjustment
+from finfetch.market.ingestion import database_time
+from finfetch.market.research import MAX_DAYS, Research
+from finfetch.market.research_contracts import (
+    CandleSeries,
+    Financials,
+    FormulaDefinition,
+    InstrumentPage,
+    InstrumentView,
+    IssuerMetrics,
+    QuoteView,
+    ResearchCapabilities,
+    SeriesMetrics,
+)
+from finfetch.market.service import local_catalog_enabled
+from finfetch.settings import Settings
+
+router = APIRouter(
+    tags=["research fixtures"],
+    responses={status: {"model": Problem} for status in (404, 422)},
+)
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def fixture_settings(request: Request) -> Settings:
+    settings = cast(Settings, request.app.state.config)
+    origin = request.headers.get("origin")
+    if (
+        not settings.research_fixtures
+        or not local_catalog_enabled(settings)
+        or request.client is None
+        or request.client.host not in LOOPBACK
+        or urlsplit(str(request.url)).hostname not in LOOPBACK
+        or (origin is not None and origin != settings.app_origin.rstrip("/"))
+    ):
+        raise HTTPException(404)
+    return settings
+
+
+async def connect(
+    request: Request,
+    market: MarketCode,
+    settings: Annotated[Settings, Depends(fixture_settings)],
+) -> AsyncIterator[Research]:
+    database = cast(Database, request.app.state.database)
+    async with database.sessions.begin() as db:
+        yield Research(db, settings, market, await database_time(db))
+
+
+Lookup = Annotated[Research, Depends(connect)]
+PublicationCutoff = Annotated[
+    AwareDatetime | None, Query(description="Latest permitted publication time")
+]
+
+
+def cutoff(research: Research, as_of: datetime | None) -> datetime:
+    if as_of is not None and as_of > research.now:
+        raise HTTPException(422)
+    return as_of.astimezone(UTC) if as_of is not None else research.now
+
+
+def check_window(start: date, through: date) -> None:
+    if not 0 <= (through - start).days < MAX_DAYS:
+        raise HTTPException(422)
+
+
+@router.get("/research/capabilities")
+async def capabilities(research: Lookup) -> ResearchCapabilities:
+    catalog = await research.rights_window(financial=False)
+    observations = await research.rights_window(financial=True) if catalog else None
+    derive = (
+        await research.rights_window(financial=True, derive=True)
+        if observations
+        else None
+    )
+    return ResearchCapabilities(
+        market=research.market,
+        instrument_reads=catalog is not None,
+        observation_reads=observations is not None,
+        calculations=derive is not None,
+    )
+
+
+@router.get("/metrics/definitions")
+async def definitions(
+    _: Annotated[Settings, Depends(fixture_settings)],
+) -> list[FormulaDefinition]:
+    return [
+        FormulaDefinition(
+            code="price_change",
+            definition="Percent change from first to last comparable daily close.",
+        ),
+        FormulaDefinition(
+            code="return",
+            definition="Last close divided by first close minus one. Adjustment basis is supplied with the series.",
+        ),
+        FormulaDefinition(
+            code="cagr",
+            definition="Compound annual return using elapsed calendar days divided by 365.",
+        ),
+        FormulaDefinition(
+            code="net_margin",
+            definition="Net income divided by positive revenue from the same consolidated annual filing.",
+        ),
+        FormulaDefinition(
+            code="sma", definition="Simple moving average over 20 closes."
+        ),
+        FormulaDefinition(
+            code="ema",
+            definition="Exponential moving average over 20 closes, seeded with their simple average.",
+        ),
+        FormulaDefinition(
+            code="rsi",
+            definition="14-period Wilder relative strength index. An unchanged series returns 50.",
+        ),
+        FormulaDefinition(code="macd", definition="12-period EMA minus 26-period EMA."),
+        FormulaDefinition(
+            code="bollinger_lower",
+            definition="20-close mean minus two population standard deviations.",
+        ),
+        FormulaDefinition(
+            code="bollinger_upper",
+            definition="20-close mean plus two population standard deviations.",
+        ),
+    ]
+
+
+@router.get("/instruments")
+async def instruments(
+    research: Lookup,
+    q: Annotated[str, Query(max_length=100)] = "",
+    exchange: Annotated[str | None, Query(pattern=r"^[A-Z0-9]{4}$")] = None,
+    cursor: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    on: date | None = None,
+) -> InstrumentPage:
+    today = await research.trading_day(research.now)
+    if on is not None and on > today:
+        raise HTTPException(422)
+    return await research.search(on or today, q, exchange, cursor, limit)
+
+
+@router.get("/instruments/{instrument_id}")
+async def instrument(
+    instrument_id: UUID, research: Lookup, on: date | None = None
+) -> InstrumentView:
+    today = await research.trading_day(research.now)
+    if on is not None and on > today:
+        raise HTTPException(422)
+    result = await research.listing(instrument_id, on or today)
+    if result is None:
+        raise HTTPException(404)
+    return result
+
+
+@router.get("/instruments/{instrument_id}/quote")
+async def quote(
+    instrument_id: UUID, research: Lookup, as_of: PublicationCutoff = None
+) -> QuoteView:
+    return await research.quote(instrument_id, cutoff(research, as_of))
+
+
+@router.get("/instruments/{instrument_id}/candles")
+async def candles(
+    instrument_id: UUID,
+    research: Lookup,
+    start: date,
+    through: date,
+    interval: Literal["1d"] = "1d",
+    adjustment: Adjustment = "raw",
+    as_of: PublicationCutoff = None,
+) -> CandleSeries:
+    check_window(start, through)
+    return await research.candles(
+        instrument_id, start, through, adjustment, cutoff(research, as_of)
+    )
+
+
+@router.get("/instruments/{instrument_id}/metrics")
+async def series_metrics(
+    instrument_id: UUID,
+    research: Lookup,
+    start: date,
+    through: date,
+    adjustment: Adjustment = "split_adjusted",
+    as_of: PublicationCutoff = None,
+) -> SeriesMetrics:
+    check_window(start, through)
+    return await research.series_metrics(
+        instrument_id, start, through, adjustment, cutoff(research, as_of)
+    )
+
+
+@router.get("/companies/{issuer_id}/financials")
+async def financials(
+    issuer_id: UUID,
+    research: Lookup,
+    period: Literal["instant", "quarter", "year_to_date", "annual", "ttm"] = "annual",
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    as_of: PublicationCutoff = None,
+) -> Financials:
+    return await research.financials(issuer_id, cutoff(research, as_of), period, limit)
+
+
+@router.get("/companies/{issuer_id}/metrics")
+async def issuer_metrics(
+    issuer_id: UUID, research: Lookup, as_of: PublicationCutoff = None
+) -> IssuerMetrics:
+    return await research.issuer_metrics(issuer_id, cutoff(research, as_of))

@@ -137,6 +137,15 @@ def financial_fixture(market: MarketCode) -> FinancialBatch:
         filings=(original, amended),
         facts=(
             annual,
+            annual.model_copy(update={"concept": "net_income", "value": "3000000"}),
+            annual.model_copy(
+                update={
+                    "concept": "net_income",
+                    "filing_accession": amended.accession,
+                    "published_at": amended_at,
+                    "value": "2420000",
+                }
+            ),
             annual.model_copy(
                 update={
                     "filing_accession": amended.accession,

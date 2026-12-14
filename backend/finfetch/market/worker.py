@@ -4,7 +4,6 @@ import argparse
 import asyncio
 from collections.abc import Sequence
 from datetime import date, timedelta
-from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import ValidationError
 from sqlalchemy.dialects.postgresql import insert
@@ -19,15 +18,11 @@ from finfetch.market.financial_store import (
     InvalidFinancialData,
     store_financial_batch,
 )
-from finfetch.market.fixtures import SyntheticCatalog
+from finfetch.market.fixtures import SyntheticCatalog, dataset_id
 from finfetch.market.ingestion import CatalogRequest, database_time, enqueue, run_one
 from finfetch.market.models import Dataset, DatasetRight, Exchange, Market, Provider
 from finfetch.market.service import CatalogUnavailable, local_catalog_enabled
 from finfetch.settings import Settings
-
-
-def dataset_id(market: MarketCode) -> UUID:
-    return uuid5(NAMESPACE_URL, f"finfetch:synthetic:catalog:{market}")
 
 
 async def seed_synthetic_catalog(db: AsyncSession) -> None:

@@ -22,7 +22,7 @@ from finfetch.market.financial_store import (
     candle_freshness,
     store_financial_batch,
 )
-from finfetch.market.fixtures import SyntheticCatalog
+from finfetch.market.fixtures import SyntheticCatalog, dataset_id
 from finfetch.market.models import DatasetRight
 from finfetch.market.service import (
     CatalogUnavailable,
@@ -30,7 +30,6 @@ from finfetch.market.service import (
     require_catalog_right,
 )
 from finfetch.market.worker import (
-    dataset_id,
     ingest_financial_fixture,
     seed_synthetic_catalog,
 )
@@ -101,7 +100,7 @@ def test_financial_pipeline_preserves_revisions_basis_calendars_and_rights() -> 
                         (tables.candles, 2),
                         (tables.quotes, 1),
                         (tables.filings, 2),
-                        (tables.facts, 4),
+                        (tables.facts, 6),
                         (tables.actions, 2),
                         (tables.metrics, 1),
                     ):
@@ -135,7 +134,11 @@ def test_financial_pipeline_preserves_revisions_basis_calendars_and_rights() -> 
                     revisions = list(
                         await db.scalars(
                             select(tables.facts.c.value)
-                            .filter_by(dataset_id=scope.dataset_id, period="annual")
+                            .filter_by(
+                                dataset_id=scope.dataset_id,
+                                period="annual",
+                                concept="revenue",
+                            )
                             .order_by(tables.facts.c.published_at)
                         )
                     )

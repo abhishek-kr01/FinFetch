@@ -62,6 +62,8 @@ Choose a new window for an incremental job and omit `--backfill`. Matching datas
 
 `observe` requires the seeded catalog listings. It stores synthetic sessions, prices, filings, facts, actions and a metric snapshot with its source fact. An exact replay preserves the first retrieval timestamp. A changed observation requires a new revision. This is an internal development command on a disposable database.
 
+To inspect the typed research responses, set `FINFETCH_RESEARCH_FIXTURES=true` in the ignored V2 backend environment and run the backend on loopback. Open its local API docs or query `/api/v1/instruments?market=US&q=SYNTH` and `/api/v1/research/capabilities?market=US`. The catalog returns the listing and issuer UUIDs for quote, candle and financial routes. Use fixture-era cutoffs such as `2024-07-03T18:00:00Z` for US quotes. `as_of` limits publication time. The installed observation and display grants still apply at request time. Hosted and default configurations keep these routes disabled. [Research details](docs/PROJECT_STATUS.md#m2d-financial-calculations-and-research-apis)
+
 ### SEC EDGAR access probe
 
 After the owner designates and authorizes a project contact mailbox, set `FINFETCH_SEC_CONTACT_EMAIL` in the process environment or ignored `backend/.env.v2`. The public endpoints require no API key. The probe sends the contact in the SEC-declared `User-Agent`, makes up to two sequential requests, stops on a denial, and prints counts or a sanitized failure code. It stores no response data and is separate from worker scheduling. [SEC declared-agent and fair-access policy](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data)

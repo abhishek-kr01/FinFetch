@@ -1,9 +1,13 @@
 """Invented listed equities for local and integration testing."""
 
 from datetime import date
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from finfetch.market.contracts import CatalogListing, CatalogSnapshot, MarketCode
+
+
+def dataset_id(market: MarketCode) -> UUID:
+    return uuid5(NAMESPACE_URL, f"finfetch:synthetic:catalog:{market}")
 
 
 def listing(

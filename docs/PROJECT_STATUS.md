@@ -2,7 +2,7 @@
 
 **Updated 13 December 2026**
 
-M0A, M0B, M1A–M1D, M2 discovery and M2A–M2B are owner-approved. M2B is committed locally on `dev`. M2C is in the working tree for review. Credential rotation, V1 deployment and history disposition, and V1 tag approval remain open.
+M0A, M0B, M1A–M1D, M2 discovery and M2A–M2C are owner-approved. M2C is committed locally on `dev`. M2D is in the working tree for review. Credential rotation, V1 deployment and history disposition, and V1 tag approval remain open.
 
 ## Source of truth
 
@@ -25,7 +25,7 @@ M0A, M0B, M1A–M1D, M2 discovery and M2A–M2B are owner-approved. M2B is commi
 | M1B · Design system and shells | Owner-approved | Approved component and shell references, responsive public shell, signed-in shell variant, and local verification evidence below. |
 | M1C · Account lifecycle | Owner-approved and committed locally | `6b78746` on `dev`. Live mail and Google OAuth remain gated. |
 | M1D · Integration baseline | Owner-approved and committed locally | `360b067` on `dev`. Live provider checks and hosted CI depend on approval and setup. |
-| M2 · Data engine | M2A–M2B approved and committed. M2C awaiting review. | `186b83f` for M2A, `ed1bafd` for M2B and [M2C storage evidence](#m2c-financial-normalization-and-storage). M2D and real-data activation require separate approval. |
+| M2 · Data engine | M2A–M2C approved and committed. M2D awaiting review. | `186b83f`, `ed1bafd`, `4c98118` and [M2D verification](#m2d-financial-calculations-and-research-apis). Real data activation and M3 require separate approval. |
 | M3 · Core research | Pending | Accepted M2 contracts and approved incremental designs. |
 | M4 · Research tools | Pending | Accepted core navigation, research data and ownership contracts. |
 | M5 · News, events and alerts | Pending | Authorized feeds/events, watchlist and notification contracts. |
@@ -61,7 +61,7 @@ The three documents were copied from the Desktop originals with matching SHA-256
 | Project owner | Check whether an external host, custom domain or tunnel serves V1. Provide an approved URL or confirm no external deployment exists. | External public reachability remains unverified. |
 | Project owner | Decide how to address historical secret exposure and separately authorize any V1 maintenance patch, deployment change, history cleanup, preservation tag or release, remote branch change, or branch protection. | V1 history still includes the reported findings. No V1 tag or release is authorized. |
 | Engineering after approval | Apply V1 maintenance fixes if needed, and verify ownership, supported dependencies and secure configuration. The V2 tree retires the affected runtime files and tracked bytecode. | Required for any maintained public V1 instance. Preserved V1 history still contains the disclosed credentials. |
-| Engineering (M2) and project owner | Validate SEC application access with a declared project contact and obtain operation-specific evidence for a free US equity feed first, then India. Approve any narrower release or public demo separately. | Selected SEC records are browser-readable. Application access remains unverified after M0B's 403s. Public price-driven research remains blocked in both markets. |
+| Engineering (M2) and project owner | Qualify SEC coverage, accuracy and production usage for approved filings. Obtain operation-specific evidence for a free US equity feed first, then India. Approve any narrower release or public demo separately. | The declared-agent SEC probe passed for one issuer and two endpoints. Public price-driven research remains blocked in both markets. |
 | Engineering (M1C, M1D and M6) and project owner | Verify transactional delivery and Google OAuth. Confirm the free model quota, rights for approved public documents, private-file policy and a permitted grounding option. | Private AI document processing and native web grounding remain disabled. Real mail and OAuth remain release gates. |
 | Project owner | Separately authorize remote Git activity, free staging and live credential use. | Hosted CI and provider verification await approval and account setup. |
 
@@ -311,7 +311,19 @@ The synthetic `observe` command validates the market, listing, currency, publica
 
 **Free-source qualification.** The credential-free World Bank WDI probe returned HTTP 200 with 12 annual US and Indian GDP-growth observations and zero invalid records. It reported revision 11 November 2026. This series remains a macro candidate with attribution, and its availability does not qualify an equity feed. The publicly readable Infosys FY2026 20-F and issuer report index remain reference candidates. Exchange-data reuse permissions, live production access, broader source coverage and AI transfer remain open. IEX remains deferred. No real data or public financial capability was activated. [World Bank series terms](https://databank.worldbank.org/metadataglossary/world-development-indicators/series/NY.GDP.MKTP.KD.ZG) · [EDGAR filing](https://www.sec.gov/Archives/edgar/data/1067491/000119312526270520/infy-20260331.htm) · [Infosys report index](https://www.infosys.com/investors/reports-filings/annual-report/) · [NSE usage policy](https://www.nseindia.com/market-data/nse-data-policy)
 
-**Next approval gate.** Review the uncommitted M2C implementation before authorizing M2D or any real-data activation. V1 credential/JWT and history disposition, live Resend/Google OAuth, hosted CI/staging, Gemini grounding and private AI processing remain open.
+**Local M2C commit.** `4c98118be7d7a98f618a10bf09c73c3e08e2684b` on `dev`. All 11 approved paths passed final whitespace, Ruff, and redacted staged and publishable-source reviews. The working tree was clean after the commit.
+
+## M2D financial calculations and research APIs
+
+**13 December 2026 · `dev` · baseline `4c98118`.** Versioned calculations cover percent price change, return, CAGR, consolidated annual net margin, SMA, EMA, Wilder RSI, MACD and Bollinger bands. Decimal math uses 42 significant digits, nearest-even rounding and explicit units. CAGR uses elapsed days over 365. Indicators have versioned windows and warm-up rules. Derivation checks the original data's rights and returns null for a missing input, incompatible or incomplete series, or invalid denominator. A raw series that crosses a known split requires an adjusted series. Net margin uses compatible values from one annual filing at the publication cutoff. [Calculation formulas](../backend/finfetch/market/calculations.py) · [Research read service](../backend/finfetch/market/research.py)
+
+The opt-in loopback fixture API provides market capability status, paginated instrument search and detail, quotes, daily candles, financial facts, series/issuer metrics and formula definitions. Responses label fixtures and carry source, revision, observed or published time, retrieval time and rights provenance as applicable. Endpoint selection checks dataset, listing, currency, feed, unit and adjustment compatibility. The quote path prefers a verified synthetic session close and labels a retained prior close as stale, with reason and original date. Unknown calendars and missing permissions produce explicit unavailable responses. Historical publication cutoffs support revision checks. Derived results include their input observation IDs and version. The synthetic storage and read flags stay separate from the disabled real market capability flags. No public UI changes or new migration were needed. [Typed routes](../backend/finfetch/market/research_routes.py) · [Fixture use](../README.md#synthetic-catalog-ingestion)
+
+**Verified locally.** All 60 backend tests passed on isolated PostgreSQL 17, including six M2D cases. The research tests exercised both markets, decimal quotation, revisions by publication cutoff, exchange-local freshness, pagination, missing series, split protection, golden calculations, and revocation of derivation and retention separately. The database migrated from empty to the existing head with no schema drift. Ruff lint and format, mypy, eight frontend unit tests, frontend type checking, the backend dependency audit, whitespace checks and the redacted working-tree secret scan passed. The existing Starlette TestClient deprecation warning remains. Hosted CI and production data operation are unverified. [Research tests](../backend/tests/test_research.py)
+
+**SEC live retry passed.** The authorized contact passed local validation. The bounded declared-agent run for NVIDIA `CIK 1045810` validated 1,002 recent filing rows and 140 USD Assets facts across two public EDGAR responses. It printed counts only and stored no response data. This verifies current workstation access to these endpoints for one issuer. Broader coverage, comparative accuracy, deployment access and operation-specific production rights are still prerequisites to enabling SEC ingestion. World Bank and issuer references remain candidates. Real financial feeds remain disabled, and IEX is deferred. [SEC interfaces](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) · [SEC fair access](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data)
+
+**Next approval gate.** Review the uncommitted M2D change. M3 initiation, real-data activation, and publication all require separate approval. V1 credential, JWT, deployment and history disposition, live Resend/Google OAuth, hosted CI/staging, Gemini grounding and private AI processing remain open.
 
 ## Phase update format
 
