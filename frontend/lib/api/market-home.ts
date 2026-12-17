@@ -1,12 +1,7 @@
 import { z } from "zod";
+import { markets, type Market } from "@/lib/market";
 
 const market = z.enum(["US", "IN"]);
-export type Market = z.infer<typeof market>;
-
-export const markets = {
-  US: { name: "United States", currency: "USD", timezone: "America/New_York" },
-  IN: { name: "India", currency: "INR", timezone: "Asia/Kolkata" },
-} as const;
 
 const demo = {
   data_mode: z.literal("synthetic"),

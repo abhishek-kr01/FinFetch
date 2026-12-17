@@ -50,8 +50,8 @@ for (const width of [1440, 768, 390, 320]) {
       await expect(
         nav.getByRole("link", { name: "Home Current" }),
       ).toHaveAttribute("aria-current", "page");
-      await expect(nav.getByRole("link")).toHaveCount(1);
-      await expect(nav.getByText("Explore")).toBeVisible();
+      await expect(nav.getByRole("link")).toHaveCount(2);
+      await expect(nav.getByRole("link", { name: "Explore" })).toBeVisible();
       await expect(nav.getByText("News")).toBeVisible();
       await expect(nav.getByText("Watchlists")).toHaveCount(0);
       await expect(page.getByRole("radio", { name: "System" })).toBeChecked();
@@ -128,7 +128,7 @@ test("Search preserves input and restores focus without fabricating results", as
   await expect(field).toBeFocused();
   await field.fill("TEST");
   await expect(
-    dialog.getByText("Company search is not available yet."),
+    dialog.getByText("Company search is unavailable for this market."),
   ).toBeVisible();
   await checkAccessibility(page);
   await page.keyboard.press("Escape");

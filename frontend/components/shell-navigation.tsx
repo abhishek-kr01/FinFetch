@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { exploreHref, type Market } from "@/lib/market";
 
 export const destinations = [
   {
@@ -51,11 +52,13 @@ export function ShellNavigation({
   current,
   signedIn,
   enabled,
+  market,
   onNavigate,
 }: {
   current?: Destination;
   signedIn: boolean;
   enabled: readonly Destination[];
+  market: Market;
   onNavigate?: () => void;
 }) {
   return (
@@ -95,7 +98,11 @@ export function ShellNavigation({
                   <Link
                     className={`${classes} hover:bg-[var(--neutral-hover)]`}
                     aria-current={active ? "page" : undefined}
-                    href={item.href}
+                    href={
+                      item.id === "explore" && market === "IN"
+                        ? exploreHref({ market, q: "" })
+                        : item.href
+                    }
                     onClick={onNavigate}
                   >
                     {content}

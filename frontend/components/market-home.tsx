@@ -1,23 +1,14 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AppShell, SearchCompaniesButton } from "@/components/app-shell";
-import {
-  markets,
-  readMarketHome,
-  type HomeSample,
-  type Market,
-} from "@/lib/api/market-home";
-
-const choices = [
-  ["US", "US"],
-  ["IN", "India"],
-] as const;
+import { MarketSelector } from "@/components/market-selector";
+import { readMarketHome, type HomeSample } from "@/lib/api/market-home";
+import { markets, type Market } from "@/lib/market";
 
 export function MarketHome() {
   const [market, setMarket] = useState<Market>("US");
-  const selector = useId();
   const status = useRef<HTMLParagraphElement>(null);
   const marketName = markets[market].name;
   const snapshot = useQuery({
@@ -36,38 +27,11 @@ export function MarketHome() {
           : "Market status and prices unavailable";
 
   return (
-    <AppShell
-      title="Home"
-      current="home"
-      searchMarket={{
-        code: market === "US" ? "US" : "India",
-        label: marketName,
-      }}
-    >
+    <AppShell title="Home" current="home" searchMarket={market}>
       <p className="secondary-text">
         Choose a market to see available data and start researching.
       </p>
-      <fieldset className="min-w-0">
-        <legend className="secondary-text mb-2 text-[0.8125rem] leading-[1.125rem]">
-          Market
-        </legend>
-        <div className="flex flex-wrap gap-2">
-          {choices.map(([code, label]) => (
-            <label key={code} className="control selectable-control min-w-20">
-              <input
-                className="sr-only"
-                name={selector}
-                type="radio"
-                value={code}
-                checked={market === code}
-                onChange={() => setMarket(code)}
-              />
-              {market === code && <span aria-hidden="true">✓</span>}
-              {label}
-            </label>
-          ))}
-        </div>
-      </fieldset>
+      <MarketSelector value={market} onChange={setMarket} />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <p
           ref={status}

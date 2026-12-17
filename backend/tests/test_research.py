@@ -227,6 +227,7 @@ def test_versioned_us_and_india_research_contracts() -> None:
                             page["items"][0]["currency"] == unit
                             and page["is_demo"] is True
                         )
+                        assert page["items"][0]["kind"] == "equity"
                         assert response.headers["cache-control"] == "no-store"
                         following = (
                             await client.get(
@@ -250,6 +251,25 @@ def test_versioned_us_and_india_research_contracts() -> None:
                             )
                         ).json()["items"] == []
                         address = f"/api/v1/instruments/{listing.instrument_id}"
+                        venue = (
+                            await client.get(
+                                "/api/v1/instruments",
+                                params={
+                                    "market": market,
+                                    "q": listing.issuer_name.swapcase(),
+                                    "exchange": listing.exchange_mic,
+                                },
+                            )
+                        ).json()
+                        assert [row["instrument_id"] for row in venue["items"]] == [
+                            str(listing.instrument_id)
+                        ]
+                        assert (
+                            await client.get(
+                                address,
+                                params={"market": "IN" if market == "US" else "US"},
+                            )
+                        ).status_code == 404
                         assert (
                             await client.get(address, params={"market": market})
                         ).json()["issuer_id"] == str(listing.issuer_id)

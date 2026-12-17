@@ -48,6 +48,7 @@ class InstrumentView(DemoResponse):
     exchange_mic: str
     symbol: str
     currency: str
+    kind: Literal["equity"]
     timezone: str
     dataset_id: UUID
     rights_version: int

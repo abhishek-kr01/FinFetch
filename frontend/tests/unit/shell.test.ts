@@ -23,7 +23,7 @@ test("the signed-in shell accepts an account from its caller and preserves navig
   expect(
     nav.match(/\b(?:Home|Explore|Watchlists|News|Library|FinFetch AI)\b/g),
   ).toEqual(labels);
-  expect(nav.match(/<a\b/g)).toHaveLength(1);
+  expect(nav.match(/<a\b/g)).toHaveLength(2);
   expect(html).toContain("Researcher · Account");
   expect(html).not.toContain("Sign in");
 });

@@ -1,5 +1,6 @@
 const destinations = new Set([
   "/",
+  "/explore",
   "/settings",
   "/watchlists",
   "/library",

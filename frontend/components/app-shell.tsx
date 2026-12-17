@@ -17,12 +17,14 @@ import {
 import { ThemeOptions } from "@/components/theme-options";
 import { useAccount } from "@/components/account/provider";
 import { Feedback, useAction } from "@/components/account/controls";
+import { CompanySearch } from "@/components/company-search";
 import { signInFor } from "@/lib/account-navigation";
+import { markets, type Market } from "@/lib/market";
 
 type Panel = "menu" | "search" | "account";
 type OpenSearch = (trigger: HTMLButtonElement) => void;
 const SearchEntry = createContext<OpenSearch | null>(null);
-const homeOnly: readonly Destination[] = ["home"];
+const researchDestinations: readonly Destination[] = ["home", "explore"];
 
 export function SearchCompaniesButton() {
   const openSearch = useContext(SearchEntry);
@@ -41,22 +43,24 @@ export function SearchCompaniesButton() {
 
 export function AppShell({
   title,
+  heading = title,
   current,
   children,
   account,
-  enabled = homeOnly,
+  enabled = researchDestinations,
   restricted,
   destination = "/",
-  searchMarket,
+  searchMarket = "US",
 }: {
   title: string;
+  heading?: string;
   current?: Destination;
   children?: ReactNode;
   account?: { name: string };
   enabled?: readonly Destination[];
   restricted?: string;
   destination?: string;
-  searchMarket?: { code: string; label: string };
+  searchMarket?: Market;
 }) {
   const auth = useAccount();
   const signedInUser = auth?.data?.account;
@@ -64,9 +68,8 @@ export function AppShell({
   const verified = signedInUser?.verified ?? Boolean(account);
   const signOut = useAction();
   const [panel, setPanel] = useState<Panel | null>(null);
-  const [query, setQuery] = useState("");
+  const [queries, setQueries] = useState({ US: "", IN: "" });
   const dialog = useRef<HTMLDialogElement>(null);
-  const search = useRef<HTMLInputElement>(null);
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const searchOpener = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -74,9 +77,7 @@ export function AppShell({
     panel === "menu"
       ? "Menu"
       : panel === "search"
-        ? searchMarket
-          ? "Search companies"
-          : "Search"
+        ? "Search companies"
         : visibleAccount
           ? "Account"
           : "Sign in";
@@ -88,7 +89,7 @@ export function AppShell({
 
     if (!element.open) element.showModal();
     if (panel === "search") {
-      search.current?.focus();
+      element.querySelector<HTMLInputElement>("[data-search-field]")?.focus();
     } else {
       closeButton.current?.focus();
     }
@@ -176,11 +177,7 @@ export function AppShell({
             <circle cx="10" cy="10" r="6" />
             <path d="m15 15 5 5" />
           </svg>
-          <span>
-            {searchMarket
-              ? `Search companies in ${searchMarket.code}`
-              : "Search symbols or filings"}
-          </span>
+          <span>Search companies in {markets[searchMarket].label}</span>
         </button>
 
         {visibleAccount ? (
@@ -208,6 +205,7 @@ export function AppShell({
           current={current}
           signedIn={verified}
           enabled={enabled}
+          market={searchMarket}
         />
         <div className="shell-divider mt-auto space-y-3 border-t pt-4">
           <ThemeOptions />
@@ -229,7 +227,7 @@ export function AppShell({
         tabIndex={-1}
         className="min-w-0 space-y-4 p-4 sm:p-6 lg:col-start-2 lg:row-start-2 lg:p-8"
       >
-        <h1>{restricted && verified ? restricted : title}</h1>
+        <h1>{restricted && verified ? restricted : heading}</h1>
         {restricted ? (
           <PageState
             action={
@@ -292,6 +290,7 @@ export function AppShell({
               current={current}
               signedIn={verified}
               enabled={enabled}
+              market={searchMarket}
               onNavigate={closePanel}
             />
             <div className="shell-divider space-y-3 border-t pt-4">
@@ -309,57 +308,15 @@ export function AppShell({
           </div>
         )}
         {panel === "search" && (
-          <div className="mt-4 space-y-3">
-            {searchMarket && (
-              <p className="secondary-text text-sm">
-                Market: {searchMarket.label}
-              </p>
-            )}
-            <label
-              className="block text-sm font-medium"
-              htmlFor="workspace-search"
-            >
-              {searchMarket
-                ? "Company name or ticker"
-                : "Search symbols or filings"}
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                ref={search}
-                id="workspace-search"
-                className="field"
-                type="search"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (
-                    event.key === "Escape" &&
-                    !event.nativeEvent.isComposing
-                  ) {
-                    event.preventDefault();
-                    closePanel();
-                  }
-                }}
-                aria-describedby="search-availability"
-              />
-              <button
-                type="button"
-                className="control"
-                disabled={!query}
-                onClick={() => {
-                  setQuery("");
-                  search.current?.focus();
-                }}
-              >
-                Clear
-              </button>
-            </div>
-            <p id="search-availability" className="secondary-text text-sm">
-              {searchMarket
-                ? "Company search is not available yet."
-                : "Market and filings search is unavailable."}
-            </p>
-          </div>
+          <CompanySearch
+            key={searchMarket}
+            market={searchMarket}
+            text={queries[searchMarket]}
+            onChange={(text) =>
+              setQueries((prior) => ({ ...prior, [searchMarket]: text }))
+            }
+            onClose={closePanel}
+          />
         )}
         {panel === "account" && signedInUser && (
           <div className="mt-4 space-y-3">

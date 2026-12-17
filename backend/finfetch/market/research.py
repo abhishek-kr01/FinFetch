@@ -108,6 +108,7 @@ class Research:
                 Exchange.mic.label("exchange_mic"),
                 Symbol.symbol,
                 Instrument.currency,
+                Instrument.kind,
                 Exchange.timezone,
                 Symbol.dataset_id,
                 Symbol.rights_version,
