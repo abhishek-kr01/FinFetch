@@ -27,6 +27,9 @@ from finfetch.market.research_contracts import (
     QuoteView,
     ResearchCapabilities,
     SeriesMetrics,
+    StatementCadence,
+    StatementKind,
+    StatementView,
 )
 from finfetch.market.service import local_catalog_enabled
 from finfetch.settings import Settings
@@ -187,8 +190,16 @@ async def instrument(
 
 @router.get("/instruments/{instrument_id}/quote")
 async def quote(
-    instrument_id: UUID, research: Lookup, as_of: PublicationCutoff = None
+    instrument_id: UUID,
+    research: Lookup,
+    as_of: PublicationCutoff = None,
+    historical_demo: bool = False,
 ) -> QuoteView:
+    if historical_demo:
+        snapshot = LAST_CLOSE[research.market]
+        if as_of is not None or snapshot > research.now:
+            raise HTTPException(422)
+        return await research.quote(instrument_id, snapshot)
     return await research.quote(instrument_id, cutoff(research, as_of))
 
 
@@ -232,6 +243,20 @@ async def financials(
     as_of: PublicationCutoff = None,
 ) -> Financials:
     return await research.financials(issuer_id, cutoff(research, as_of), period, limit)
+
+
+@router.get("/companies/{issuer_id}/statements/{statement}")
+async def statement(
+    issuer_id: UUID,
+    statement: StatementKind,
+    research: Lookup,
+    cadence: StatementCadence = "annual",
+    as_of: PublicationCutoff = None,
+) -> StatementView:
+    result, _ = await research.statement(
+        issuer_id, cutoff(research, as_of), statement, cadence
+    )
+    return result
 
 
 @router.get("/companies/{issuer_id}/metrics")

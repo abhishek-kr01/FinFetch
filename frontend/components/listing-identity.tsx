@@ -5,16 +5,42 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { useAccount } from "@/components/account/provider";
 import { AppShell } from "@/components/app-shell";
+import {
+  CompanyOverview,
+  CompanyStatements,
+  CompanyAnalysis,
+} from "@/components/company-financials";
 import { CatalogUnavailable, readListing } from "@/lib/api/catalog";
 import { exchangeNames, exploreHref, markets, type Market } from "@/lib/market";
 import { rememberListing } from "@/lib/recent-listings";
+import {
+  companyHref,
+  sections,
+  type Cadence,
+  type CompanySection,
+  type StatementKind,
+} from "@/lib/company-research";
+
+const sectionLabels = {
+  overview: "Overview",
+  financials: "Financials",
+  analysis: "Analysis",
+};
 
 export function ListingIdentity({
   id,
   market,
+  section,
+  statement,
+  cadence,
+  revision,
 }: {
   id: string;
   market: Market;
+  section: CompanySection;
+  statement: StatementKind;
+  cadence: Cadence;
+  revision: "original" | "latest";
 }) {
   const account = useAccount()?.data;
   const scope = account ? (account.session_scope ?? "guest") : null;
@@ -33,23 +59,53 @@ export function ListingIdentity({
   const unavailable = query.error instanceof CatalogUnavailable;
   return (
     <AppShell
-      title={row?.issuer_name ?? "Company listing"}
+      title="Explore"
+      heading={row?.issuer_name ?? "Company listing"}
+      current="explore"
       searchMarket={market}
     >
+      <Link className="account-link" href={exploreHref({ market, q: "" })}>
+        Back to Explore
+      </Link>
       {row ? (
-        <section
-          className="panel max-w-xl space-y-2 p-4 sm:p-6"
-          aria-label="Listing identity"
-        >
-          <p className="font-semibold wrap-anywhere">{row.symbol}</p>
-          <p className="secondary-text text-sm">
-            {exchangeNames[row.exchange_mic]} · {markets[market].label} ·{" "}
-            {row.currency} · Equity
-          </p>
-          <p className="secondary-text text-sm">
-            Synthetic example · FinFetch fixtures
-          </p>
-        </section>
+        <>
+          <section
+            className="max-w-3xl space-y-2"
+            aria-label="Listing identity"
+          >
+            <p className="font-semibold wrap-anywhere">{row.symbol}</p>
+            <p className="secondary-text text-sm">
+              {exchangeNames[row.exchange_mic]} · {markets[market].label} ·{" "}
+              Listing currency {row.currency} · Equity
+            </p>
+            <p className="secondary-text text-sm">
+              Synthetic example · FinFetch fixtures
+            </p>
+          </section>
+          <nav aria-label="Company sections" className="flex flex-wrap gap-2">
+            {sections.map((item) => (
+              <Link
+                className="control company-selection"
+                key={item}
+                aria-current={section === item ? "page" : undefined}
+                href={companyHref(id, market, item)}
+                scroll={false}
+              >
+                {sectionLabels[item]}
+              </Link>
+            ))}
+          </nav>
+          {section === "overview" && <CompanyOverview row={row} />}
+          {section === "financials" && (
+            <CompanyStatements
+              row={row}
+              kind={statement}
+              cadence={cadence}
+              revision={revision}
+            />
+          )}
+          {section === "analysis" && <CompanyAnalysis row={row} />}
+        </>
       ) : (
         <>
           <p
@@ -78,9 +134,6 @@ export function ListingIdentity({
           )}
         </>
       )}
-      <Link className="account-link" href={exploreHref({ market, q: "" })}>
-        Back to Explore
-      </Link>
     </AppShell>
   );
 }

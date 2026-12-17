@@ -18,6 +18,7 @@ from finfetch.market.fixtures import dataset_id
 from finfetch.market.models import Exchange, Instrument, Issuer
 from finfetch.market.models import InstrumentSymbol as Symbol
 from finfetch.market.research_contracts import (
+    STATEMENT_CONCEPTS,
     CandleSeries,
     CandleView,
     FinancialFact,
@@ -29,6 +30,10 @@ from finfetch.market.research_contracts import (
     ObservationSource,
     QuoteView,
     SeriesMetrics,
+    StatementCadence,
+    StatementKind,
+    StatementVersion,
+    StatementView,
 )
 from finfetch.market.service import CatalogUnavailable, require_catalog_right
 from finfetch.settings import Settings
@@ -419,6 +424,7 @@ class Research:
         limit: int,
         *,
         derive: bool = False,
+        concepts: tuple[str, ...] = (),
     ) -> Financials:
         result = Financials(issuer_id=issuer_id, as_of=as_of)
         grant = await self.rights_window(financial=True, derive=derive)
@@ -430,90 +436,203 @@ class Research:
         f, filing = tables.facts.c, tables.filings.c
         eligible_filings = (
             self.observations(tables.filings, grant, as_of)
-            .with_only_columns(
-                filing.id, filing.accession, filing.period_end, filing.published_at
-            )
             .where(filing.issuer_id == issuer_id)
-            .subquery()
+            .cte()
         )
+        previous = eligible_filings.alias()
+        query = (
+            self.observations(tables.facts, grant, as_of)
+            .add_columns(
+                eligible_filings.c.accession,
+                eligible_filings.c.form.label("filing_form"),
+                eligible_filings.c.period_end.label("filing_period_end"),
+                eligible_filings.c.published_at.label("filing_published_at"),
+                eligible_filings.c.retrieved_at.label("filing_retrieved_at"),
+                eligible_filings.c.revision.label("filing_revision"),
+                eligible_filings.c.source_ref.label("filing_source_ref"),
+                previous.c.accession.label("amends_accession"),
+                previous.c.revision.label("amends_revision"),
+            )
+            .join(eligible_filings, eligible_filings.c.id == f.filing_id)
+            .outerjoin(previous, previous.c.id == eligible_filings.c.amended_filing_id)
+            .where(f.issuer_id == issuer_id, f.period == period)
+        )
+        if concepts:
+            query = query.where(
+                f.concept.in_(concepts), f.dimensions == {}, f.unit == "currency"
+            )
         rows = (
             await self.db.execute(
-                self.observations(tables.facts, grant, as_of)
-                .add_columns(eligible_filings.c.accession)
-                .join(eligible_filings, eligible_filings.c.id == f.filing_id)
-                .where(f.issuer_id == issuer_id, f.period == period)
-                .order_by(
+                query.order_by(
                     f.period_end.desc(),
                     f.published_at.desc(),
                     eligible_filings.c.accession,
                     f.filing_id,
                     f.revision.desc(),
                     f.id,
-                )
-                .limit(limit)
+                ).limit(limit)
             )
         ).mappings()
         result.facts = [
-            FinancialFact.model_validate({**row, "source": source(row)}) for row in rows
+            FinancialFact.model_validate(
+                {
+                    **row,
+                    "source": source(row),
+                    "filing": {
+                        "accession": row["accession"],
+                        "form": row["filing_form"],
+                        "period_end": row["filing_period_end"],
+                        "published_at": row["filing_published_at"],
+                        "retrieved_at": row["filing_retrieved_at"],
+                        "revision": row["filing_revision"],
+                        "source_ref": row["filing_source_ref"],
+                        "amends_accession": row["amends_accession"],
+                        "amends_revision": row["amends_revision"],
+                    },
+                }
+            )
+            for row in rows
         ]
         if not result.facts:
             result.reason = "no_permitted_facts"
         return result
 
-    async def issuer_metrics(self, issuer_id: UUID, as_of: datetime) -> IssuerMetrics:
-        facts = await self.financials(issuer_id, as_of, "annual", 200, derive=True)
-        # Missing constituents in the newest reporting period stay missing. Never mix filings or periods.
-        recent = [
-            fact
-            for fact in facts.facts
-            if not fact.dimensions
-            and fact.concept in ("revenue", "net_income")
-            and fact.unit == "currency"
-        ]
-        latest = (
-            []
-            if not recent
-            else [
-                fact
-                for fact in recent
-                if (
-                    fact.period_end == recent[0].period_end
-                    and fact.source.published_at == recent[0].source.published_at
-                )
-            ]
+    async def statement(
+        self,
+        issuer_id: UUID,
+        as_of: datetime,
+        kind: StatementKind,
+        cadence: StatementCadence,
+        *,
+        derive: bool = False,
+    ) -> tuple[StatementView, dict[str, FinancialFact]]:
+        result = StatementView(
+            issuer_id=issuer_id,
+            market=self.market,
+            as_of=as_of,
+            statement=kind,
+            cadence=cadence,
         )
-        failure = facts.reason
-        if (
-            len(
-                {
-                    (fact.filing_id, fact.period_start, fact.basis, fact.currency)
-                    for fact in latest
-                }
-            )
-            > 1
-        ):
-            failure = "ambiguous_financial_inputs"
-        revenue = next((fact for fact in latest if fact.concept == "revenue"), None)
-        profit = next((fact for fact in latest if fact.concept == "net_income"), None)
+        if kind == "balance" and cadence == "quarter":
+            result.reason = "no_permitted_facts"
+            return result, {}
+        concepts = STATEMENT_CONCEPTS[kind]
+        response = await self.financials(
+            issuer_id,
+            as_of,
+            "instant" if kind == "balance" else cadence,
+            201,
+            derive=derive,
+            concepts=concepts,
+        )
+        if response.reason or len(response.facts) > 200:
+            result.reason = response.reason or "statement_limit_exceeded"
+            return result, {}
+        facts = response.facts
+        # The newest eligible reporting period and filing publication win. A tie
+        # across different filings, or incompatible facts within a filing, fails closed.
+        priority = max((fact.period_end, fact.filing.published_at) for fact in facts)
+        current = [
+            fact
+            for fact in facts
+            if (fact.period_end, fact.filing.published_at) == priority
+        ]
+        if len({fact.accession for fact in current}) > 1:
+            result.reason = "ambiguous_financial_inputs"
+            return result, {}
+        revision = max(fact.filing.revision for fact in current)
+        latest = choose_statement(
+            [fact for fact in current if fact.filing.revision == revision],
+            concepts,
+        )
+        if latest is None:
+            result.reason = "ambiguous_financial_inputs"
+            return result, {}
+        result.latest, selected = latest
+        filing = result.latest.filing
+        if filing.amends_accession and not derive:
+            context = statement_context(next(iter(selected.values())))
+            prior = [
+                fact
+                for fact in facts
+                if fact.accession == filing.amends_accession
+                and fact.filing.revision == filing.amends_revision
+                and fact.filing.published_at < filing.published_at
+                and statement_context(fact) == context
+            ]
+            if prior:
+                original = choose_statement(prior, concepts)
+                if original is not None:
+                    result.original = original[0]
+        return result, selected
+
+    async def issuer_metrics(self, issuer_id: UUID, as_of: datetime) -> IssuerMetrics:
+        statement, selected = await self.statement(
+            issuer_id, as_of, "income", "annual", derive=True
+        )
+        revenue = selected.get("revenue")
+        profit = selected.get("net_income")
         calculated = net_margin(
             profit.value if profit else None, revenue.value if revenue else None
         )
         return IssuerMetrics(
             issuer_id=issuer_id,
+            market=self.market,
             as_of=as_of,
+            period=statement.latest,
             values=[
                 metric(
                     calculated,
-                    [
-                        fact.source
-                        for fact in (profit, revenue)
-                        if fact is not None and not failure
-                    ],
+                    [fact.source for fact in (profit, revenue) if fact is not None],
                     None,
-                    failure,
+                    statement.reason,
                 )
             ],
         )
+
+
+def statement_context(fact: FinancialFact) -> tuple[object, ...]:
+    return (
+        fact.period_start,
+        fact.period_end,
+        fact.fiscal_year,
+        fact.fiscal_quarter,
+        fact.basis,
+        fact.currency,
+    )
+
+
+def choose_statement(
+    facts: list[FinancialFact],
+    concepts: tuple[str, ...],
+) -> tuple[StatementVersion, dict[str, FinancialFact]] | None:
+    first = facts[0]
+    if first.currency is None or any(
+        fact.filing_id != first.filing_id
+        or statement_context(fact) != statement_context(first)
+        for fact in facts
+    ):
+        return None
+    selected: dict[str, FinancialFact] = {}
+    for fact in facts:
+        prior = selected.get(fact.concept)
+        if prior is not None and fact.source.revision == prior.source.revision:
+            return None
+        if prior is None or fact.source.revision > prior.source.revision:
+            selected[fact.concept] = fact
+    return StatementVersion(
+        filing=first.filing,
+        period_start=first.period_start,
+        period_end=first.period_end,
+        fiscal_year=first.fiscal_year,
+        fiscal_quarter=first.fiscal_quarter,
+        basis=first.basis,
+        currency=first.currency,
+        rows={
+            concept: selected[concept].value if concept in selected else None
+            for concept in concepts
+        },
+    ), selected
 
 
 def metric(

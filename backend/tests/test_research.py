@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from finfetch.db import Database
 from finfetch.main import create_app
+from finfetch.market import financial_tables as tables
 from finfetch.market.calculations import indicators, net_margin, price_math
 from finfetch.market.catalog_store import store_catalog
 from finfetch.market.contracts import CatalogScope, MarketCode, Operation
@@ -368,6 +369,85 @@ def test_versioned_us_and_india_research_contracts() -> None:
                         assert {row["accession"] for row in old["facts"]} == {
                             "demo-original"
                         }
+                        assert all(
+                            row["filing"]["published_at"] == "2024-05-08T18:00:00Z"
+                            for row in old["facts"]
+                        )
+                        statement_url = issuer + "/statements/"
+                        annual = (
+                            await client.get(
+                                statement_url + "income", params={"market": market}
+                            )
+                        ).json()
+                        latest, original = annual["latest"], annual["original"]
+                        assert latest["filing"]["amends_accession"] == "demo-original"
+                        assert (
+                            latest["filing"]["published_at"] == "2024-06-10T18:00:00Z"
+                        )
+                        assert latest["period_end"] == "2024-03-31"
+                        assert latest["currency"] == unit
+                        assert latest["basis"] == (
+                            "us_gaap" if market == "US" else "ind_as"
+                        )
+                        assert Decimal(latest["rows"]["revenue"]) == Decimal(
+                            "12100000.00000001"
+                        )
+                        assert Decimal(original["rows"]["net_income"]) == Decimal(
+                            "3000000"
+                        )
+                        dated = (
+                            await client.get(
+                                statement_url + "income",
+                                params={
+                                    "market": market,
+                                    "as_of": "2024-05-12T20:00:00Z",
+                                },
+                            )
+                        ).json()
+                        assert dated["latest"] == original and dated["original"] is None
+                        quarter = (
+                            await client.get(
+                                statement_url + "income",
+                                params={"market": market, "cadence": "quarter"},
+                            )
+                        ).json()["latest"]
+                        assert quarter["fiscal_quarter"] == 4
+                        assert Decimal(quarter["rows"]["revenue"]) == Decimal("3000000")
+                        assert quarter["rows"]["net_income"] is None
+                        balance = (
+                            await client.get(
+                                statement_url + "balance", params={"market": market}
+                            )
+                        ).json()["latest"]
+                        assert balance["period_start"] is None
+                        assert Decimal(balance["rows"]["assets"]) == (
+                            Decimal(balance["rows"]["liabilities"])
+                            + Decimal(balance["rows"]["equity"])
+                        )
+                        cash = (
+                            await client.get(
+                                statement_url + "cash-flow", params={"market": market}
+                            )
+                        ).json()["latest"]
+                        assert cash["rows"]["financing_cash_flow"] == "0.00000000"
+                        assert Decimal(cash["rows"]["investing_cash_flow"]) == Decimal(
+                            "-1000000"
+                        )
+                        other_market = "IN" if market == "US" else "US"
+                        assert (
+                            await client.get(
+                                statement_url + "income",
+                                params={"market": other_market},
+                            )
+                        ).json()["latest"] is None
+                        demo_close = (
+                            await client.get(
+                                address + "/quote",
+                                params={"market": market, "historical_demo": "true"},
+                            )
+                        ).json()
+                        assert demo_close["freshness"] == "stale"
+                        assert demo_close["as_of"] == quote["as_of"]
                         margin = (
                             await client.get(
                                 issuer + "/metrics",
@@ -403,6 +483,31 @@ def test_versioned_us_and_india_research_contracts() -> None:
                     assert len(definitions) == 10 and {
                         entry["version"] for entry in definitions
                     } == {"1.0.0"}
+                    issuer = f"/api/v1/companies/{LISTINGS['US'][0].issuer_id}"
+                    async with connection.begin_nested() as fixture_change:
+                        async with database.sessions.begin() as session:
+                            await session.execute(
+                                update(tables.facts)
+                                .where(
+                                    tables.facts.c.issuer_id
+                                    == LISTINGS["US"][0].issuer_id,
+                                    tables.facts.c.concept == "net_income",
+                                    tables.facts.c.published_at
+                                    == datetime(2024, 6, 10, 18, tzinfo=UTC),
+                                )
+                                .values(basis="ifrs")
+                            )
+                        mismatched = (
+                            await client.get(issuer + "/statements/income?market=US")
+                        ).json()
+                        assert mismatched["latest"] is None
+                        assert mismatched["reason"] == "ambiguous_financial_inputs"
+                        margin = (
+                            await client.get(issuer + "/metrics?market=US")
+                        ).json()
+                        assert margin["period"] is None
+                        assert margin["values"][0]["value"] is None
+                        await fixture_change.rollback()
                     async with database.sessions.begin() as session:
                         await session.execute(
                             update(DatasetRight)
@@ -418,6 +523,12 @@ def test_versioned_us_and_india_research_contracts() -> None:
                         )
                     ).json()
                     assert gated["observation_reads"] and not gated["calculations"]
+                    assert (await client.get(issuer + "/metrics?market=US")).json()[
+                        "period"
+                    ] is None
+                    assert (
+                        await client.get(issuer + "/statements/income?market=US")
+                    ).json()["latest"] is not None
                     async with database.sessions.begin() as session:
                         await session.execute(
                             update(DatasetRight)
@@ -441,6 +552,9 @@ def test_versioned_us_and_india_research_contracts() -> None:
                     assert (await client.get("/api/v1/research/home?market=US")).json()[
                         "sample"
                     ] is None
+                    assert (
+                        await client.get(issuer + "/statements/income?market=US")
+                    ).json()["latest"] is None
                     assert (await client.get("/api/v1/research/home?market=IN")).json()[
                         "sample"
                     ] is not None

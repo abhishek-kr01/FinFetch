@@ -236,7 +236,8 @@
     font-weight: 600;
   }
 
-  .selectable-control:has(input:checked) {
+  .selectable-control:has(input:checked),
+  .company-selection[aria-current="page"] {
     border-color: var(--brand);
     background: var(--selected);
     color: var(--brand);

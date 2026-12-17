@@ -100,7 +100,7 @@ def test_financial_pipeline_preserves_revisions_basis_calendars_and_rights() -> 
                         (tables.candles, 2),
                         (tables.quotes, 1),
                         (tables.filings, 2),
-                        (tables.facts, 6),
+                        (tables.facts, 18),
                         (tables.actions, 2),
                         (tables.metrics, 1),
                     ):

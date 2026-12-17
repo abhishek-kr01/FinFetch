@@ -80,6 +80,27 @@ def financial_fixture(market: MarketCode) -> FinancialBatch:
         source_ref=source,
         published_at=original_at,
     )
+    statement_facts = tuple(
+        annual.model_copy(
+            update={
+                "filing_accession": filing.accession,
+                "published_at": filing.published_at,
+                "concept": concept,
+                "period": period,
+                "period_start": annual.period_start if period == "annual" else None,
+                "value": Decimal(amount),
+            }
+        )
+        for filing in (original, amended)
+        for concept, period, amount in (
+            ("assets", "instant", "18000000"),
+            ("liabilities", "instant", "6000000"),
+            ("equity", "instant", "12000000"),
+            ("operating_cash_flow", "annual", "3000000"),
+            ("investing_cash_flow", "annual", "-1000000"),
+            ("financing_cash_flow", "annual", "0"),
+        )
+    )
     raw = CandleInput(
         instrument_id=listing.instrument_id,
         trading_date=FIRST_SESSION,
@@ -164,6 +185,7 @@ def financial_fixture(market: MarketCode) -> FinancialBatch:
                 }
             ),
             annual.model_copy(update={"period": "year_to_date", "fiscal_quarter": 4}),
+            *statement_facts,
         ),
         actions=(
             ActionInput(
