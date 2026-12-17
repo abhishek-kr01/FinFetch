@@ -73,6 +73,16 @@ class QuoteView(DemoResponse):
     source: ObservationSource | None = None
 
 
+class HomeSample(BaseModel):
+    listing: InstrumentView
+    quote: QuoteView
+
+
+class HomeMarket(DemoResponse):
+    market: MarketCode
+    sample: HomeSample | None = None
+
+
 class CandleView(BaseModel):
     trading_date: date
     starts_at: datetime

@@ -11,12 +11,16 @@ from finfetch.api.contracts import Problem
 from finfetch.db import Database
 from finfetch.market.contracts import MarketCode
 from finfetch.market.financial_contracts import Adjustment
+from finfetch.market.financial_fixtures import LAST_CLOSE, LAST_SESSION
+from finfetch.market.fixtures import LISTINGS
 from finfetch.market.ingestion import database_time
 from finfetch.market.research import MAX_DAYS, Research
 from finfetch.market.research_contracts import (
     CandleSeries,
     Financials,
     FormulaDefinition,
+    HomeMarket,
+    HomeSample,
     InstrumentPage,
     InstrumentView,
     IssuerMetrics,
@@ -91,6 +95,22 @@ async def capabilities(research: Lookup) -> ResearchCapabilities:
         observation_reads=observations is not None,
         calculations=derive is not None,
     )
+
+
+@router.get("/research/home")
+async def home_market(research: Lookup) -> HomeMarket:
+    # Evaluate the historical demo at a fixed cutoff within its fixture calendar.
+    # Current session status cannot be inferred from that calendar.
+    snapshot = LAST_CLOSE[research.market]
+    sample = None
+    if snapshot <= research.now:
+        reference = LISTINGS[research.market][0]
+        quote = await research.quote(reference.instrument_id, snapshot)
+        if quote.availability == "available":
+            listing = await research.listing(reference.instrument_id, LAST_SESSION)
+            if listing is not None:
+                sample = HomeSample(listing=listing, quote=quote)
+    return HomeMarket(market=research.market, sample=sample)
 
 
 @router.get("/metrics/definitions")

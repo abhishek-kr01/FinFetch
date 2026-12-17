@@ -74,7 +74,7 @@ export function ThemeOptions({
       <div className="grid grid-cols-3 gap-1">
         {themes.map((theme) => (
           <label
-            className="control theme-option gap-1 px-1 text-[0.8125rem]"
+            className="control selectable-control gap-1 px-1 text-[0.8125rem]"
             key={theme}
           >
             <input

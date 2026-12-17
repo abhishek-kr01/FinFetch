@@ -1,7 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { PageState } from "@/components/page-state";
 import {
   ShellNavigation,
@@ -13,7 +20,24 @@ import { Feedback, useAction } from "@/components/account/controls";
 import { signInFor } from "@/lib/account-navigation";
 
 type Panel = "menu" | "search" | "account";
+type OpenSearch = (trigger: HTMLButtonElement) => void;
+const SearchEntry = createContext<OpenSearch | null>(null);
 const homeOnly: readonly Destination[] = ["home"];
+
+export function SearchCompaniesButton() {
+  const openSearch = useContext(SearchEntry);
+  return (
+    <button
+      type="button"
+      className="control w-full sm:w-auto"
+      data-variant="primary"
+      aria-haspopup="dialog"
+      onClick={(event) => openSearch?.(event.currentTarget)}
+    >
+      Search companies
+    </button>
+  );
+}
 
 export function AppShell({
   title,
@@ -23,6 +47,7 @@ export function AppShell({
   enabled = homeOnly,
   restricted,
   destination = "/",
+  searchMarket,
 }: {
   title: string;
   current?: Destination;
@@ -31,6 +56,7 @@ export function AppShell({
   enabled?: readonly Destination[];
   restricted?: string;
   destination?: string;
+  searchMarket?: { code: string; label: string };
 }) {
   const auth = useAccount();
   const signedInUser = auth?.data?.account;
@@ -42,12 +68,15 @@ export function AppShell({
   const dialog = useRef<HTMLDialogElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const searchTrigger = useRef<HTMLButtonElement>(null);
+  const searchOpener = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const panelTitle =
     panel === "menu"
       ? "Menu"
       : panel === "search"
-        ? "Search"
+        ? searchMarket
+          ? "Search companies"
+          : "Search"
         : visibleAccount
           ? "Account"
           : "Sign in";
@@ -81,6 +110,10 @@ export function AppShell({
   }, [panel]);
 
   const closePanel = () => dialog.current?.close();
+  const openSearch: OpenSearch = (trigger) => {
+    searchOpener.current = trigger;
+    setPanel("search");
+  };
   const wordmark = (
     <Link
       href="/"
@@ -129,7 +162,7 @@ export function AppShell({
           type="button"
           className="control secondary-text col-span-2 w-full justify-start sm:col-span-1"
           aria-haspopup="dialog"
-          onClick={() => setPanel("search")}
+          onClick={(event) => openSearch(event.currentTarget)}
         >
           <svg
             aria-hidden="true"
@@ -143,7 +176,11 @@ export function AppShell({
             <circle cx="10" cy="10" r="6" />
             <path d="m15 15 5 5" />
           </svg>
-          <span>Search symbols or filings</span>
+          <span>
+            {searchMarket
+              ? `Search companies in ${searchMarket.code}`
+              : "Search symbols or filings"}
+          </span>
         </button>
 
         {visibleAccount ? (
@@ -220,7 +257,9 @@ export function AppShell({
                 : `Sign in to open ${restricted}.`}
           </PageState>
         ) : (
-          children
+          <SearchEntry.Provider value={openSearch}>
+            {children}
+          </SearchEntry.Provider>
         )}
       </main>
 
@@ -229,7 +268,12 @@ export function AppShell({
         className="shell-dialog"
         data-drawer={panel === "menu" ? "" : undefined}
         aria-labelledby="shell-panel-title"
-        onClose={() => setPanel(null)}
+        onClose={() => {
+          const opener = searchOpener.current;
+          searchOpener.current = null;
+          setPanel(null);
+          opener?.focus();
+        }}
       >
         <div className="flex items-center justify-between gap-3">
           <h2 id="shell-panel-title">{panelTitle}</h2>
@@ -266,11 +310,18 @@ export function AppShell({
         )}
         {panel === "search" && (
           <div className="mt-4 space-y-3">
+            {searchMarket && (
+              <p className="secondary-text text-sm">
+                Market: {searchMarket.label}
+              </p>
+            )}
             <label
               className="block text-sm font-medium"
               htmlFor="workspace-search"
             >
-              Search symbols or filings
+              {searchMarket
+                ? "Company name or ticker"
+                : "Search symbols or filings"}
             </label>
             <div className="flex items-center gap-2">
               <input
@@ -304,7 +355,9 @@ export function AppShell({
               </button>
             </div>
             <p id="search-availability" className="secondary-text text-sm">
-              Market and filings search is unavailable.
+              {searchMarket
+                ? "Company search is not available yet."
+                : "Market and filings search is unavailable."}
             </p>
           </div>
         )}

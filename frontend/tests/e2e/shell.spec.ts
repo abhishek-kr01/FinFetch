@@ -20,11 +20,14 @@ for (const width of [1440, 768, 390, 320]) {
       await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
       await expect(page.locator("html")).toHaveCSS("color-scheme", scheme);
       await expect(
-        page.getByRole("button", { name: "Search symbols or filings" }),
+        page.getByRole("button", { name: "Search companies in US" }),
       ).toBeVisible();
       await expect(
         page.getByRole("heading", { name: "Home", exact: true }),
       ).toBeVisible();
+      await expect(page.getByRole("main").getByRole("status")).toContainText(
+        "Market status and prices unavailable",
+      );
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBe(width);
@@ -107,19 +110,25 @@ test("Search preserves input and restores focus without fabricating results", as
 }) => {
   await page.setViewportSize({ width: 390, height: 850 });
   await page.goto("/");
+  await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("link", { name: "Skip to main content" }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
   const trigger = page.getByRole("button", {
-    name: "Search symbols or filings",
+    name: "Search companies in US",
   });
   await trigger.focus();
   await page.keyboard.press("Enter");
-  const dialog = page.getByRole("dialog", { name: "Search" });
+  const dialog = page.getByRole("dialog", { name: "Search companies" });
   const field = dialog.getByRole("searchbox", {
-    name: "Search symbols or filings",
+    name: "Company name or ticker",
   });
   await expect(field).toBeFocused();
   await field.fill("TEST");
   await expect(
-    dialog.getByText("Market and filings search is unavailable."),
+    dialog.getByText("Company search is not available yet."),
   ).toBeVisible();
   await checkAccessibility(page);
   await page.keyboard.press("Escape");

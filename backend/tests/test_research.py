@@ -97,6 +97,7 @@ def test_fixture_routes_fail_closed_without_opening_database(
         create_app(settings), base_url=scheme, client=(peer, 4444)
     ) as client:
         assert client.get("/api/v1/instruments?market=US").status_code == 404
+        assert client.get("/api/v1/research/home?market=US").status_code == 404
         assert client.get("/api/v1/capabilities").json()["markets"] == {
             "US": False,
             "IN": False,
@@ -201,6 +202,21 @@ def test_versioned_us_and_india_research_contracts() -> None:
                             capabilities["calculations"]
                             and capabilities["real_data"] is False
                         )
+                        home = await client.get(
+                            "/api/v1/research/home", params={"market": market}
+                        )
+                        assert home.status_code == 200
+                        assert home.headers["cache-control"] == "no-store"
+                        snapshot = home.json()
+                        assert snapshot["market"] == market and snapshot["is_demo"]
+                        sample = snapshot["sample"]
+                        assert sample["listing"]["symbol"] == ticker
+                        quote = sample["quote"]
+                        assert quote["currency"] == unit
+                        assert quote["instrument_id"] == str(listing.instrument_id)
+                        assert quote["freshness"] == "stale"
+                        assert quote["trading_date"] == "2024-07-03"
+                        assert Decimal(quote["price"]) == Decimal("101")
                         response = await client.get(
                             "/api/v1/instruments",
                             params={"market": market, "q": ticker, "limit": 1},
@@ -402,6 +418,12 @@ def test_versioned_us_and_india_research_contracts() -> None:
                         and hidden["source"] is None
                         and hidden["freshness"] == "unavailable"
                     )
+                    assert (await client.get("/api/v1/research/home?market=US")).json()[
+                        "sample"
+                    ] is None
+                    assert (await client.get("/api/v1/research/home?market=IN")).json()[
+                        "sample"
+                    ] is not None
                 await transaction.rollback()
 
     asyncio.run(verify())

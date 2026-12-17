@@ -244,6 +244,8 @@ Stitch: Home, Explore, search results and company detail with tabs, chart contro
 
 - No horizontal page overflow; chart keyboard/text alternatives, theme contrast, loading/empty/error states and responsive checks pass.
 
+- Complete the mandatory data-readiness review before M3 closure. Record feature and market capabilities as synthetic only, authorized real for an explicit use, or unavailable. Verify source rights, accuracy, coverage, timing, deployment access and failure behavior before enabling any real-data capability. Keep unqualified data disabled and obtain separate owner approval for a narrower public release or public demo. [M3 data-readiness review](PROJECT_STATUS.md#m3-data-readiness-review)
+
 Handoff: Core journey E2E results, approved design references, screenshot evidence and source/metric checks.
 
 DELIVERY MILESTONE / M4

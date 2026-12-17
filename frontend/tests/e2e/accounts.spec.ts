@@ -55,7 +55,13 @@ test("registration, explicit verification, recovery and fresh sign-in at phone w
   ).toBeVisible();
 
   await page.getByRole("link", { name: "Forgot password?" }).click();
-  await page.getByLabel("Email").fill(email);
+  await expect(page).toHaveURL(/\/account\/forgot(?:\?|$)/);
+  await expect(
+    page.getByRole("heading", { name: "Forgot your password?" }),
+  ).toBeVisible();
+  const resetEmail = page.getByLabel("Email");
+  await resetEmail.fill(email);
+  await expect(resetEmail).toHaveValue(email);
   await page.getByRole("button", { name: "Send reset instructions" }).click();
   await page.getByRole("button", { name: "Open local test message" }).click();
   await page.getByLabel("New password", { exact: true }).fill(replacement);

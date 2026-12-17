@@ -20,6 +20,10 @@ from finfetch.market.fixtures import LISTINGS
 FIRST_SESSION = date(2024, 7, 3)
 MIDDLE_SESSION = date(2024, 7, 4)
 LAST_SESSION = date(2024, 7, 5)
+LAST_CLOSE: dict[MarketCode, datetime] = {
+    "US": datetime(2024, 7, 5, 20, tzinfo=UTC),
+    "IN": datetime(2024, 7, 5, 10, tzinfo=UTC),
+}
 PERIOD_END = date(2024, 3, 31)
 
 
@@ -33,11 +37,9 @@ def financial_fixture(market: MarketCode) -> FinancialBatch:
     if market == "US":
         opening = datetime(2024, 7, 3, 13, 30, tzinfo=UTC)
         first_close = datetime(2024, 7, 3, 17, tzinfo=UTC)
-        final_close = datetime(2024, 7, 5, 20, tzinfo=UTC)
     else:
         opening = datetime(2024, 7, 3, 3, 45, tzinfo=UTC)
         first_close = datetime(2024, 7, 3, 10, tzinfo=UTC)
-        final_close = first_close + timedelta(days=2)
     middle = CalendarDay(
         exchange_mic=listing.exchange_mic,
         trading_date=MIDDLE_SESSION,
@@ -107,7 +109,7 @@ def financial_fixture(market: MarketCode) -> FinancialBatch:
                 exchange_mic=listing.exchange_mic,
                 trading_date=LAST_SESSION,
                 opens_at=opening + timedelta(days=2),
-                closes_at=final_close,
+                closes_at=LAST_CLOSE[market],
             ),
         ),
         quotes=(

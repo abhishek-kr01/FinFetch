@@ -1,6 +1,6 @@
 # FinFetch V2
 
-FinFetch is a financial research workspace for US and Indian markets. The build on `dev` exposes service health, synthetic-mode capabilities and opt-in local account flows.
+FinFetch is a financial research workspace for US and Indian markets. The build on `dev` includes market-aware Home, service health and opt-in local research and account fixtures.
 
 Start with [PROJECT_STATUS.md](docs/PROJECT_STATUS.md) for the current phase and [AGENTS.md](AGENTS.md) for engineering rules. The [PRD](docs/FinFetch_V2_PRD.md), [TRD](docs/FinFetch_V2_TRD.md), [System Design](docs/FinFetch_V2_System_Design.md) and [roadmap](docs/FinFetch_V2_Implementation_Roadmap.md) define requirements, architecture and delivery.
 
@@ -32,7 +32,7 @@ npm ci
 npm run dev
 ```
 
-Open [the local foundation page](http://127.0.0.1:3000). Next.js forwards browser requests under `/api/v1` to FastAPI on port 8000. When using a different backend origin, set `FINFETCH_BACKEND_ORIGIN` before starting Next.js and before building a production bundle. A hosted backend origin must use HTTPS.
+Open [Home](http://127.0.0.1:3000). Next.js forwards browser requests under `/api/v1` to FastAPI on port 8000. When using a different backend origin, set `FINFETCH_BACKEND_ORIGIN` before starting Next.js and before building a production bundle. A hosted backend origin must use HTTPS.
 
 - `GET /api/v1/health/live` reports process liveness. `GET /api/v1/health/ready` requires PostgreSQL at the current Alembic heads. Unversioned aliases serve operational probes.
 - `GET /api/v1/capabilities` reports synthetic mode and disabled market/AI capabilities. `/docs` and `/openapi.json` are available directly on the local backend.
@@ -63,6 +63,8 @@ Choose a new window for an incremental job and omit `--backfill`. Matching datas
 `observe` requires the seeded catalog listings. It stores synthetic sessions, prices, filings, facts, actions and a metric snapshot with its source fact. An exact replay preserves the first retrieval timestamp. A changed observation requires a new revision. This is an internal development command on a disposable database.
 
 To inspect the typed research responses, set `FINFETCH_RESEARCH_FIXTURES=true` in the ignored V2 backend environment and run the backend on loopback. Open its local API docs or query `/api/v1/instruments?market=US&q=SYNTH` and `/api/v1/research/capabilities?market=US`. The catalog returns the listing and issuer UUIDs for quote, candle and financial routes. Use fixture-era cutoffs such as `2024-07-03T18:00:00Z` for US quotes. `as_of` limits publication time. The installed observation and display grants still apply at request time. Hosted and default configurations keep these routes disabled. [Research details](docs/PROJECT_STATUS.md#m2d-financial-calculations-and-research-apis)
+
+Home shows one labeled historical demo quote per market when those same fixture gates and stored observations allow it. The as-of time is the original fixture close in the listing time zone. Home reports unavailable data until the fixtures are enabled, seeded and eligible for display.
 
 ### SEC EDGAR access probe
 

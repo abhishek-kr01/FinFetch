@@ -236,15 +236,19 @@
     font-weight: 600;
   }
 
-  .theme-option:has(input:checked) {
+  .selectable-control:has(input:checked) {
     border-color: var(--brand);
     background: var(--selected);
     color: var(--brand);
     font-weight: 600;
   }
 
-  .theme-option:has(input:focus-visible) {
+  .selectable-control:has(input:focus-visible) {
     outline: 2px solid var(--brand);
     outline-offset: 2px;
+  }
+
+  [data-freshness="stale"] {
+    color: var(--warning);
   }
 }
