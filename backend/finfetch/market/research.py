@@ -8,6 +8,7 @@ from sqlalchemy import Date, RowMapping, Select, Table, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from finfetch.db import Job
 from finfetch.market import financial_tables as tables
 from finfetch.market.calculations import (
     Calculation,
@@ -40,13 +41,27 @@ from finfetch.market.research_contracts import (
     Oscillator,
     PriceStudy,
     QuoteView,
+    SecFundamentals,
     SeriesMetrics,
     StatementCadence,
     StatementKind,
     StatementVersion,
     StatementView,
 )
-from finfetch.market.service import CatalogUnavailable, require_catalog_right
+from finfetch.market.sec_pilot import (
+    FRESHNESS,
+    KIND,
+    PROVIDER,
+    REVIEW_HOLD,
+    SCOPE,
+    IssuerCheck,
+)
+from finfetch.market.service import (
+    SEC_CAPABILITY,
+    SEC_FEED,
+    CatalogUnavailable,
+    require_catalog_right,
+)
 from finfetch.settings import Settings
 
 MAX_DAYS = 366
@@ -57,6 +72,7 @@ class RightsWindow:
     dataset_id: UUID
     version: int
     retained_since: datetime
+    feed_scope: str = "synthetic"
 
 
 class Research:
@@ -108,7 +124,7 @@ class Research:
         return select(table).where(
             table.c.dataset_id == grant.dataset_id,
             table.c.rights_version == grant.version,
-            table.c.feed_scope == "synthetic",
+            table.c.feed_scope == grant.feed_scope,
             func.coalesce(table.c.revalidated_at, table.c.retrieved_at)
             > grant.retained_since,
             func.coalesce(table.c.revalidated_at, table.c.retrieved_at) <= self.now,
@@ -541,6 +557,114 @@ class Research:
         ):
             result.reason = "issuer_or_rights_unavailable"
             return result
+        result.facts = await self.filing_facts(
+            issuer_id, as_of, grant, limit, period, concepts
+        )
+        if not result.facts:
+            result.reason = "no_permitted_facts"
+        return result
+
+    async def sec_fundamentals(
+        self, issuer: IssuerCheck, as_of: datetime
+    ) -> SecFundamentals:
+        result = SecFundamentals(
+            cik=issuer.cik,
+            issuer=issuer.name,
+            ticker=issuer.ticker,
+            issuer_id=issuer.issuer_id,
+            as_of=as_of,
+        )
+        try:
+            display, store = [
+                await require_catalog_right(
+                    self.db,
+                    self.settings,
+                    SCOPE,
+                    operation,
+                    capability=SEC_CAPABILITY,
+                    feed_scope=SEC_FEED,
+                    lock=True,
+                )
+                for operation in (Operation.PRIVATE_DISPLAY, Operation.STORE)
+            ]
+            if (
+                display.provider_key != PROVIDER
+                or store.provider_key != PROVIDER
+                or display.version != store.version
+                or store.retention_seconds is None
+            ):
+                raise CatalogUnavailable
+        except CatalogUnavailable:
+            result.reason = "rights_unavailable"
+            return result
+        review = await self.db.scalar(
+            select(Job.state)
+            .where(
+                Job.kind == KIND,
+                Job.payload["cik"].as_integer() == issuer.cik,
+                or_(Job.state == "succeeded", Job.failure_code.in_(REVIEW_HOLD)),
+            )
+            .order_by(Job.job_key.desc())
+            .limit(1)
+        )
+        if review == "failed":
+            result.reason = "review_required"
+            return result
+        grant = RightsWindow(
+            SCOPE.dataset_id,
+            display.version,
+            self.now - timedelta(seconds=store.retention_seconds),
+            SEC_FEED,
+        )
+        filing = (
+            await self.db.execute(
+                self.observations(tables.filings, grant, as_of).filter_by(
+                    issuer_id=issuer.issuer_id,
+                    accession=issuer.accession,
+                    revision=1,
+                )
+            )
+        ).one_or_none()
+        if filing is None:
+            result.reason = "no_permitted_facts"
+            return result
+        result.verified_at = filing.revalidated_at or filing.retrieved_at
+        if result.verified_at <= self.now - FRESHNESS:
+            result.reason = "verification_expired"
+            return result
+        source_tags = {field.concept: field.tag for field in issuer.fields}
+        facts = await self.filing_facts(
+            issuer.issuer_id,
+            as_of,
+            grant,
+            len(source_tags) + 1,
+            concepts=tuple(source_tags),
+            accession=issuer.accession,
+        )
+        if (
+            len(facts) != len(source_tags)
+            or {fact.concept for fact in facts} != source_tags.keys()
+        ):
+            result.reason = "no_permitted_facts"
+            return result
+        result.facts = facts
+        result.source_tags = source_tags
+        result.attribution = display.attribution
+        result.filing_date = filing.sec_filing_date
+        result.accepted_at = filing.sec_accepted_at
+        return result
+
+    async def filing_facts(
+        self,
+        issuer_id: UUID,
+        as_of: datetime,
+        grant: RightsWindow,
+        limit: int,
+        period: str | None = None,
+        concepts: tuple[str, ...] = (),
+        *,
+        accession: str | None = None,
+    ) -> list[FinancialFact]:
         f, filing = tables.facts.c, tables.filings.c
         eligible_filings = (
             self.observations(tables.filings, grant, as_of)
@@ -563,8 +687,12 @@ class Research:
             )
             .join(eligible_filings, eligible_filings.c.id == f.filing_id)
             .outerjoin(previous, previous.c.id == eligible_filings.c.amended_filing_id)
-            .where(f.issuer_id == issuer_id, f.period == period)
+            .where(f.issuer_id == issuer_id)
         )
+        if period is not None:
+            query = query.where(f.period == period)
+        if accession is not None:
+            query = query.where(eligible_filings.c.accession == accession)
         if concepts:
             query = query.where(
                 f.concept.in_(concepts), f.dimensions == {}, f.unit == "currency"
@@ -581,7 +709,7 @@ class Research:
                 ).limit(limit)
             )
         ).mappings()
-        result.facts = [
+        return [
             FinancialFact.model_validate(
                 {
                     **row,
@@ -601,9 +729,6 @@ class Research:
             )
             for row in rows
         ]
-        if not result.facts:
-            result.reason = "no_permitted_facts"
-        return result
 
     async def statement(
         self,

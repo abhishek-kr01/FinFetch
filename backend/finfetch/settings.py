@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     log_level: Literal["INFO", "WARNING", "ERROR"] = "INFO"
     auth_fixtures: bool = False
     research_fixtures: bool = False
+    sec_fundamentals_pilot: bool = False
 
     @property
     def database(self) -> URL:

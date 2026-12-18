@@ -14,6 +14,7 @@ from finfetch.market import financial_tables as tables
 from finfetch.market.contracts import CatalogScope, Operation
 from finfetch.market.financial_contracts import (
     CandleInput,
+    FactInput,
     FinancialBatch,
     Observation,
     QuoteInput,
@@ -50,6 +51,25 @@ def values(row: Observation, *, exclude: set[str] | None = None) -> dict[str, An
     return row.model_dump(exclude=exclude)
 
 
+def fact_key(fact: FactInput) -> str:
+    return digest(
+        fact.model_dump(
+            include={
+                "concept",
+                "period",
+                "period_start",
+                "period_end",
+                "fiscal_year",
+                "fiscal_quarter",
+                "basis",
+                "dimensions",
+                "unit",
+                "currency",
+            }
+        )
+    )
+
+
 async def store_revision(
     db: AsyncSession,
     table: Table,
@@ -60,6 +80,7 @@ async def store_revision(
     retrieved_at: datetime,
     *,
     revalidate: bool = False,
+    feed_scope: str = "synthetic",
 ) -> None:
     identity = {column: fields[column] for column in key}
     fingerprint = digest(fields)
@@ -89,7 +110,7 @@ async def store_revision(
             id=uuid4(),
             dataset_id=scope.dataset_id,
             rights_version=rights_version,
-            feed_scope="synthetic",
+            feed_scope=feed_scope,
             retrieved_at=retrieved_at,
             fingerprint=fingerprint,
         )
@@ -106,6 +127,11 @@ async def store_financial_batch(
 ) -> None:
     # This internal path accepts only explicit synthetic observations from a reviewed dataset.
     batch = FinancialBatch.model_validate(batch)
+    if any(
+        not row.source_ref.startswith("finfetch:synthetic:")
+        for row in (*batch.filings, *batch.facts)
+    ):
+        raise InvalidFinancialData("Synthetic facts require synthetic provenance.")
     if batch.market != scope.market:
         raise InvalidFinancialData("Market mismatch.")
     async with db.begin_nested():
@@ -333,22 +359,6 @@ async def store_financial_batch(
                 or fact.published_at != linked.published_at
             ):
                 raise InvalidFinancialData("Fact lacks its matching source filing.")
-            key = digest(
-                fact.model_dump(
-                    include={
-                        "concept",
-                        "period",
-                        "period_start",
-                        "period_end",
-                        "fiscal_year",
-                        "fiscal_quarter",
-                        "basis",
-                        "dimensions",
-                        "unit",
-                        "currency",
-                    }
-                )
-            )
             await save(
                 tables.facts,
                 ("filing_id", "fact_key", "revision"),
@@ -356,7 +366,7 @@ async def store_financial_batch(
                 {
                     **values(fact, exclude={"filing_accession", "filing_revision"}),
                     "filing_id": linked.id,
-                    "fact_key": key,
+                    "fact_key": fact_key(fact),
                 },
             )
 

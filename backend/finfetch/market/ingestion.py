@@ -105,14 +105,22 @@ async def enqueue(
     return key is not None
 
 
-async def claim(database: Database, provider_key: str) -> Lease | None:
+async def claim(
+    database: Database,
+    provider_key: str,
+    *,
+    kind: str = KIND,
+    job_key: str | None = None,
+) -> Lease | None:
     async with database.sessions.begin() as db:
         now = await database_time(db)
+        query = select(Job).where(
+            Job.kind == kind, Job.payload["provider_key"].as_string() == provider_key
+        )
+        if job_key is not None:
+            query = query.where(Job.job_key == job_key)
         job = await db.scalar(
-            select(Job)
-            .where(
-                Job.kind == KIND,
-                Job.payload["provider_key"].as_string() == provider_key,
+            query.where(
                 or_(
                     and_(Job.state == "pending", Job.run_at <= now),
                     and_(
@@ -134,12 +142,12 @@ async def claim(database: Database, provider_key: str) -> Lease | None:
         return Lease(job.job_key, token)
 
 
-async def owned_job(db: AsyncSession, lease: Lease) -> Job | None:
+async def owned_job(db: AsyncSession, lease: Lease, *, kind: str = KIND) -> Job | None:
     return await db.scalar(
         select(Job)
         .where(
             Job.job_key == lease.job_key,
-            Job.kind == KIND,
+            Job.kind == kind,
             Job.state == "running",
             Job.lease_token == lease.token,
             Job.lease_until > func.clock_timestamp(),
@@ -214,10 +222,15 @@ async def prepare_request(
 
 
 async def record_failure(
-    database: Database, lease: Lease, provider_key: str, error: ProviderError
+    database: Database,
+    lease: Lease,
+    provider_key: str,
+    error: ProviderError,
+    *,
+    kind: str = KIND,
 ) -> Outcome:
     async with database.sessions.begin() as db:
-        job = await owned_job(db, lease)
+        job = await owned_job(db, lease, kind=kind)
         if job is None:
             return "lease_lost"
         if error.code == "retry_after_outside_limit":

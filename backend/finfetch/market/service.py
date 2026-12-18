@@ -36,6 +36,20 @@ def local_catalog_enabled(settings: Settings) -> bool:
     ).hostname in ("localhost", "127.0.0.1", "::1")
 
 
+SEC_FEED = "sec_edgar"
+SEC_CAPABILITY = "sec_fundamentals"
+SEC_OPERATIONS = (Operation.FETCH, Operation.STORE, Operation.PRIVATE_DISPLAY)
+
+
+def local_sec_enabled(settings: Settings) -> bool:
+    return (
+        settings.sec_fundamentals_pilot
+        and local_catalog_enabled(settings)
+        and settings.database.host in ("localhost", "127.0.0.1", "::1")
+        and not settings.database.query
+    )
+
+
 async def require_catalog_right(
     db: AsyncSession,
     settings: Settings,
@@ -43,16 +57,27 @@ async def require_catalog_right(
     operation: Operation,
     *,
     capability: str = "instruments",
+    feed_scope: str = "synthetic",
     lock: bool = False,
 ) -> Right:
-    # M2A's only activated entitlement is local/test synthetic data.
-    if not local_catalog_enabled(settings) or operation not in (
-        Operation.FETCH,
-        Operation.STORE,
-        Operation.CACHE,
-        Operation.PRIVATE_DISPLAY,
-        Operation.DERIVE,
-    ):
+    if feed_scope == "synthetic":
+        enabled = local_catalog_enabled(settings) and operation in (
+            Operation.FETCH,
+            Operation.STORE,
+            Operation.PRIVATE_DISPLAY,
+            Operation.CACHE,
+            Operation.DERIVE,
+        )
+    else:
+        enabled = (
+            feed_scope == SEC_FEED
+            and capability == SEC_CAPABILITY
+            and scope.market == "US"
+            and scope.exchange_mic is None
+            and local_sec_enabled(settings)
+            and operation in SEC_OPERATIONS
+        )
+    if not enabled:
         raise CatalogUnavailable
 
     clock = func.clock_timestamp()
@@ -74,7 +99,7 @@ async def require_catalog_right(
             Dataset.id == scope.dataset_id,
             Dataset.market_code == scope.market,
             Dataset.capability == capability,
-            Dataset.feed_scope == "synthetic",
+            Dataset.feed_scope == feed_scope,
             or_(literal(scope.exchange_mic is None), known_exchange),
             Dataset.enabled.is_(True),
             Provider.enabled.is_(True),

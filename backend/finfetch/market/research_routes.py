@@ -4,7 +4,7 @@ from typing import Annotated, Literal, cast
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import AwareDatetime
 
 from finfetch.api.contracts import Problem
@@ -29,12 +29,14 @@ from finfetch.market.research_contracts import (
     PriceStudy,
     QuoteView,
     ResearchCapabilities,
+    SecFundamentals,
     SeriesMetrics,
     StatementCadence,
     StatementKind,
     StatementView,
 )
-from finfetch.market.service import local_catalog_enabled
+from finfetch.market.sec_pilot import ISSUERS
+from finfetch.market.service import local_catalog_enabled, local_sec_enabled
 from finfetch.settings import Settings
 
 router = APIRouter(
@@ -44,16 +46,22 @@ router = APIRouter(
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 
+def loopback_request(request: Request, settings: Settings) -> bool:
+    origin = request.headers.get("origin")
+    return (
+        request.client is not None
+        and request.client.host in LOOPBACK
+        and urlsplit(str(request.url)).hostname in LOOPBACK
+        and (origin is None or origin == settings.app_origin.rstrip("/"))
+    )
+
+
 def fixture_settings(request: Request) -> Settings:
     settings = cast(Settings, request.app.state.config)
-    origin = request.headers.get("origin")
     if (
         not settings.research_fixtures
         or not local_catalog_enabled(settings)
-        or request.client is None
-        or request.client.host not in LOOPBACK
-        or urlsplit(str(request.url)).hostname not in LOOPBACK
-        or (origin is not None and origin != settings.app_origin.rstrip("/"))
+        or not loopback_request(request, settings)
     ):
         raise HTTPException(404)
     return settings
@@ -73,6 +81,29 @@ Lookup = Annotated[Research, Depends(connect)]
 PublicationCutoff = Annotated[
     AwareDatetime | None, Query(description="Latest permitted publication time")
 ]
+
+
+@router.get("/research/sec/issuers/{cik}/fundamentals", tags=["SEC pilot"])
+async def sec_fundamentals(
+    request: Request, response: Response, cik: int, as_of: PublicationCutoff = None
+) -> SecFundamentals:
+    settings = cast(Settings, request.app.state.config)
+    issuer = ISSUERS.get(cik)
+    if (
+        issuer is None
+        or not local_sec_enabled(settings)
+        or not loopback_request(request, settings)
+        or any(
+            header == "forwarded" or header.startswith("x-forwarded-")
+            for header in request.headers
+        )
+    ):
+        raise HTTPException(404)
+    response.headers["Cache-Control"] = "no-store"
+    database = cast(Database, request.app.state.database)
+    async with database.sessions.begin() as db:
+        research = Research(db, settings, "US", await database_time(db))
+        return await research.sec_fundamentals(issuer, cutoff(research, as_of))
 
 
 def cutoff(research: Research, as_of: datetime | None) -> datetime:

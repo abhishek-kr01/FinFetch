@@ -71,6 +71,17 @@ class Observation(FinancialInput):
     revision: int = Field(default=1, ge=1, le=2_147_483_647)
 
 
+type FilingSource = Annotated[
+    str,
+    Field(
+        pattern=(
+            r"^(finfetch:synthetic:[A-Za-z0-9_.:-]{1,150}|"
+            r"https://www\.sec\.gov/Archives/edgar/data/[0-9]{1,10}/[0-9]{18}/[A-Za-z0-9._-]+\.html?)$"
+        )
+    ),
+]
+
+
 class ListingPrice(Observation):
     instrument_id: UUID
     trading_date: date
@@ -106,6 +117,7 @@ class CandleInput(ListingPrice):
 
 
 class FilingInput(Observation):
+    source_ref: FilingSource
     issuer_id: UUID
     accession: Code
     form: Code
@@ -114,6 +126,7 @@ class FilingInput(Observation):
 
 
 class FactInput(Observation):
+    source_ref: FilingSource
     issuer_id: UUID
     filing_accession: Code
     filing_revision: int = Field(default=1, ge=1)

@@ -33,7 +33,7 @@ class ObservationSource(BaseModel):
     id: UUID
     dataset_id: UUID
     rights_version: int
-    feed_scope: Literal["synthetic"] = "synthetic"
+    feed_scope: Literal["synthetic", "sec_edgar"] = "synthetic"
     source_ref: str
     revision: int
     published_at: datetime
@@ -207,6 +207,32 @@ class Financials(DemoResponse):
     as_of: datetime
     facts: list[FinancialFact] = Field(default_factory=list)
     reason: str | None = None
+
+
+class SecFundamentals(BaseModel):
+    data_mode: Literal["real"] = "real"
+    coverage: Literal["sec_annual_fundamentals_pilot"] = "sec_annual_fundamentals_pilot"
+    market: Literal["US"] = "US"
+    cik: int
+    issuer: str
+    ticker: str
+    issuer_id: UUID
+    as_of: datetime
+    attribution: str | None = None
+    filing_date: date | None = None
+    accepted_at: datetime | None = None
+    verified_at: datetime | None = None
+    source_tags: dict[str, str] = Field(default_factory=dict)
+    facts: list[FinancialFact] = Field(default_factory=list)
+    reason: (
+        Literal[
+            "rights_unavailable",
+            "review_required",
+            "no_permitted_facts",
+            "verification_expired",
+        ]
+        | None
+    ) = None
 
 
 class StatementVersion(BaseModel):

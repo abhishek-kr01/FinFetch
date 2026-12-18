@@ -85,6 +85,18 @@ After the owner designates and authorizes a project contact mailbox, set `FINFET
 uv run --locked python -m finfetch.market.sec_probe --cik 1045810 --live
 ```
 
+### Local SEC fundamentals pilot
+
+Use a dedicated disposable loopback PostgreSQL database. Set `FINFETCH_DATABASE_URL` for that database, `FINFETCH_APP_ENV=local` or `test`, a loopback `FINFETCH_APP_ORIGIN`, and `FINFETCH_SEC_FUNDAMENTALS_PILOT=true` in the process environment. Configure the authorized SEC contact as described above. Run from `backend/`.
+
+```text
+uv run --locked alembic upgrade head
+uv run --locked python -m finfetch.market.sec_worker 1045810 --live
+uv run --locked uvicorn finfetch.main:create_app --factory --host 127.0.0.1 --port 8100 --no-proxy-headers
+```
+
+Read `http://127.0.0.1:8100/api/v1/research/sec/issuers/1045810/fundamentals` directly. The other approved CIKs are `789019`, `320193`, `80424` and `18230`. Each command queues at most one filing job per CIK per UTC day. If the worker reports `retry` or `deferred`, rerun the same command after the backoff. Run the commands sequentially. Recheck the same approved snapshot on another UTC day before the 24-hour verification window expires. Review any amendment, conflict or new filing before adding it to the allowlist. The original fiscal period always stays visible. The 30-day pilot grant never auto-renews. Keep this database isolated and retire it at the end of review under the owner's database disposal process. [Pilot evidence and release gates](docs/PROJECT_STATUS.md#pre-m4a-sec-edgar-fundamentals-pilot)
+
 ## Verification
 
 From `backend/`, run:

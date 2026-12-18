@@ -18,6 +18,13 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from finfetch.db import Base
 
+SYNTHETIC_SOURCE = "feed_scope = 'synthetic' AND source_ref LIKE 'finfetch:synthetic:%'"
+FILING_SOURCE = (
+    f"({SYNTHETIC_SOURCE}) OR "
+    "(feed_scope = 'sec_edgar' AND source_ref ~ "
+    "'^https://www[.]sec[.]gov/Archives/edgar/data/[0-9]{1,10}/[0-9]{18}/[A-Za-z0-9._-]+[.]html?$')"
+)
+
 
 def observation_columns() -> tuple[Column[object], ...]:
     return (
@@ -46,7 +53,9 @@ def observation_table(
         CheckConstraint("published_at <= retrieved_at", name="chronology"),
         CheckConstraint("revalidated_at >= retrieved_at", name="revalidation"),
         CheckConstraint(
-            "feed_scope = 'synthetic' AND source_ref LIKE 'finfetch:synthetic:%'",
+            FILING_SOURCE
+            if name in ("filings", "financial_facts")
+            else SYNTHETIC_SOURCE,
             name="source",
         ),
     )
@@ -128,6 +137,14 @@ filings = observation_table(
     Column("form", String(64), nullable=False),
     Column("period_end", Date, nullable=False),
     Column("amended_filing_id", ForeignKey("filings.id")),
+    Column("sec_filing_date", Date),
+    Column("sec_accepted_at", DateTime(timezone=True)),
+    CheckConstraint(
+        "(feed_scope = 'sec_edgar' AND sec_filing_date IS NOT NULL "
+        "AND sec_accepted_at IS NOT NULL AND sec_accepted_at <= published_at) OR "
+        "(feed_scope = 'synthetic' AND sec_filing_date IS NULL AND sec_accepted_at IS NULL)",
+        name="sec_metadata",
+    ),
     UniqueConstraint("dataset_id", "accession", "revision", name="uq_filing_revision"),
 )
 
