@@ -5,7 +5,7 @@ from json import dumps
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import Date, Table, func, or_, select
+from sqlalchemy import Date, Table, func, or_, select, update
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +18,7 @@ from finfetch.market.financial_contracts import (
     Observation,
     QuoteInput,
 )
+from finfetch.market.financial_fixtures import LAST_CLOSE
 from finfetch.market.ingestion import database_time
 from finfetch.market.models import Dataset, Exchange, Instrument, InstrumentSymbol
 from finfetch.market.service import CatalogUnavailable, require_catalog_right
@@ -57,12 +58,14 @@ async def store_revision(
     scope: CatalogScope,
     rights_version: int,
     retrieved_at: datetime,
+    *,
+    revalidate: bool = False,
 ) -> None:
     identity = {column: fields[column] for column in key}
     fingerprint = digest(fields)
     existing = (
         await db.execute(
-            select(table.c.fingerprint, table.c.rights_version).filter_by(
+            select(table.c.id, table.c.fingerprint, table.c.rights_version).filter_by(
                 dataset_id=scope.dataset_id, **identity
             )
         )
@@ -73,6 +76,12 @@ async def store_revision(
             or existing.rights_version != rights_version
         ):
             raise InvalidFinancialData("Revision conflicts with a stored observation.")
+        if revalidate:
+            await db.execute(
+                update(table)
+                .where(table.c.id == existing.id)
+                .values(revalidated_at=retrieved_at)
+            )
         return
     await db.execute(
         insert(table).values(
@@ -92,6 +101,8 @@ async def store_financial_batch(
     settings: Settings,
     scope: CatalogScope,
     batch: FinancialBatch,
+    *,
+    revalidate: bool = False,
 ) -> None:
     # This internal path accepts only explicit synthetic observations from a reviewed dataset.
     batch = FinancialBatch.model_validate(batch)
@@ -188,7 +199,9 @@ async def store_financial_batch(
         ) -> None:
             if row.published_at > now:
                 raise InvalidFinancialData("Future source timestamp.")
-            await store_revision(db, table, key, entry, scope, grant.version, now)
+            await store_revision(
+                db, table, key, entry, scope, grant.version, now, revalidate=revalidate
+            )
 
         prices: tuple[QuoteInput | CandleInput, ...] = (*batch.quotes, *batch.candles)
         for price in prices:
@@ -236,6 +249,13 @@ async def store_financial_batch(
                 )
             else:
                 bar = price
+                if (
+                    bar.adjustment == "split_adjusted"
+                    and bar.published_at < LAST_CLOSE[scope.market]
+                ):
+                    raise InvalidFinancialData(
+                        "Adjusted fixture publication predates the verified split snapshot."
+                    )
                 if (bar.starts_at, bar.ends_at) != (
                     trading.opens_at,
                     trading.closes_at,
@@ -367,7 +387,9 @@ async def store_financial_batch(
                     .where(
                         tables.facts.c.published_at <= metric.published_at,
                         tables.facts.c.dimensions == {},
-                        tables.facts.c.retrieved_at
+                        func.coalesce(
+                            tables.facts.c.revalidated_at, tables.facts.c.retrieved_at
+                        )
                         > now - timedelta(seconds=grant.retention_seconds or 0),
                         tables.facts.c.filing_id.in_(
                             select(tables.filings.c.id).filter_by(
@@ -473,9 +495,18 @@ async def candle_freshness(
         )
         .where(
             tables.candles.c.published_at <= now,
-            tables.candles.c.retrieved_at
+            or_(
+                tables.candles.c.adjustment != "split_adjusted",
+                tables.candles.c.published_at >= LAST_CLOSE[scope.market],
+            ),
+            func.coalesce(
+                tables.candles.c.revalidated_at, tables.candles.c.retrieved_at
+            )
             > now - timedelta(seconds=storage.retention_seconds),
-            tables.candles.c.retrieved_at <= now,
+            func.coalesce(
+                tables.candles.c.revalidated_at, tables.candles.c.retrieved_at
+            )
+            <= now,
         )
     )
     if latest is None:

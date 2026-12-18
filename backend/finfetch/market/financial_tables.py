@@ -28,6 +28,7 @@ def observation_columns() -> tuple[Column[object], ...]:
         Column("source_ref", Text, nullable=False),
         Column("published_at", DateTime(timezone=True), nullable=False),
         Column("retrieved_at", DateTime(timezone=True), nullable=False),
+        Column("revalidated_at", DateTime(timezone=True)),
         Column("revision", Integer, nullable=False),
         Column("fingerprint", String(64), nullable=False),
     )
@@ -43,6 +44,7 @@ def observation_table(
         *fields,
         CheckConstraint("revision > 0 AND rights_version > 0", name="version"),
         CheckConstraint("published_at <= retrieved_at", name="chronology"),
+        CheckConstraint("revalidated_at >= retrieved_at", name="revalidation"),
         CheckConstraint(
             "feed_scope = 'synthetic' AND source_ref LIKE 'finfetch:synthetic:%'",
             name="source",

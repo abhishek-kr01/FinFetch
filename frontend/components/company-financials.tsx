@@ -19,6 +19,7 @@ import {
   type StatementKind,
 } from "@/lib/company-research";
 import { markets } from "@/lib/market";
+import { PriceHistory } from "@/components/price-history";
 
 const basisLabels = { us_gaap: "US GAAP", ind_as: "Ind AS", ifrs: "IFRS" };
 const percentage = new Intl.NumberFormat("en", {
@@ -186,49 +187,52 @@ export function CompanyOverview({ row }: { row: Listing }) {
     }).format(new Date(close.asOf));
   return (
     <div className="max-w-3xl space-y-4">
-      <section
-        aria-labelledby="company-price"
-        className="panel space-y-3 p-4 sm:p-6"
-      >
-        <h2 id="company-price">Market quote</h2>
-        {close ? (
-          <>
-            <p className="text-xl font-semibold tabular-nums">
-              {new Intl.NumberFormat("en", {
-                style: "currency",
-                currency: close.currency,
-                currencyDisplay: "code",
-                maximumFractionDigits: 8,
-              }).format(close.price)}
-            </p>
-            <p className="secondary-text text-sm">
-              <span data-freshness={close.freshness}>
-                {close.freshness === "stale"
-                  ? "Stale demo close"
-                  : "Historical demo close"}
-              </span>
-              {" · "}
-              <time dateTime={close.asOf}>{date}</time>{" "}
-              {markets[row.market].timezone} · FinFetch fixture
-            </p>
-          </>
-        ) : (
-          <ResearchStatus
-            message={
-              quote.isFetching
-                ? "Loading quote…"
-                : quote.isError
-                  ? "Couldn’t load the quote."
-                  : "Price unavailable."
-            }
-            retry={
-              quote.isError && !quote.isFetching
-                ? () => void quote.refetch()
-                : undefined
-            }
-          />
-        )}
-      </section>
+      <PriceHistory
+        key={row.instrument_id}
+        row={row}
+        fallback={
+          close ? (
+            <>
+              <p className="secondary-text text-sm font-medium">
+                Separate unadjusted historical quote
+              </p>
+              <p className="text-xl font-semibold tabular-nums">
+                {new Intl.NumberFormat("en", {
+                  style: "currency",
+                  currency: close.currency,
+                  currencyDisplay: "code",
+                  maximumFractionDigits: 8,
+                }).format(close.price)}
+              </p>
+              <p className="secondary-text text-sm">
+                <span data-freshness={close.freshness}>
+                  {close.freshness === "stale"
+                    ? "Stale demo close"
+                    : "Historical demo close"}
+                </span>
+                {" · "}
+                <time dateTime={close.asOf}>{date}</time>{" "}
+                {markets[row.market].timezone} · FinFetch fixture
+              </p>
+            </>
+          ) : (
+            <ResearchStatus
+              message={
+                quote.isFetching
+                  ? "Loading quote…"
+                  : quote.isError
+                    ? "Couldn’t load the quote."
+                    : "Price unavailable."
+              }
+              retry={
+                quote.isError && !quote.isFetching
+                  ? () => void quote.refetch()
+                  : undefined
+              }
+            />
+          )
+        }
+      />
       <section
         aria-labelledby="company-summary"
         className="panel space-y-4 p-4 sm:p-6"

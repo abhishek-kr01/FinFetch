@@ -11,12 +11,13 @@ from finfetch.api.contracts import Problem
 from finfetch.db import Database
 from finfetch.market.contracts import MarketCode
 from finfetch.market.financial_contracts import Adjustment
-from finfetch.market.financial_fixtures import LAST_CLOSE, LAST_SESSION
+from finfetch.market.financial_fixtures import HISTORY_START, LAST_CLOSE, LAST_SESSION
 from finfetch.market.fixtures import LISTINGS
 from finfetch.market.ingestion import database_time
 from finfetch.market.research import MAX_DAYS, Research
 from finfetch.market.research_contracts import (
     CandleSeries,
+    ChartHistory,
     Financials,
     FormulaDefinition,
     HomeMarket,
@@ -24,6 +25,8 @@ from finfetch.market.research_contracts import (
     InstrumentPage,
     InstrumentView,
     IssuerMetrics,
+    Oscillator,
+    PriceStudy,
     QuoteView,
     ResearchCapabilities,
     SeriesMetrics,
@@ -231,6 +234,29 @@ async def series_metrics(
     check_window(start, through)
     return await research.series_metrics(
         instrument_id, start, through, adjustment, cutoff(research, as_of)
+    )
+
+
+@router.get("/instruments/{instrument_id}/chart")
+async def chart_history(
+    instrument_id: UUID,
+    research: Lookup,
+    adjustment: Literal["raw", "split_adjusted"] = "split_adjusted",
+    study: PriceStudy = "none",
+    oscillator: Oscillator = "none",
+) -> ChartHistory:
+    # The fixed synthetic window is independent of client zoom and warm-up selection.
+    snapshot = LAST_CLOSE[research.market]
+    if snapshot > research.now:
+        raise HTTPException(422)
+    return await research.chart_history(
+        instrument_id,
+        HISTORY_START,
+        LAST_SESSION,
+        adjustment,
+        snapshot,
+        study,
+        oscillator,
     )
 
 

@@ -56,6 +56,9 @@ async function mockCompany(page: Page, market: "US" | "IN") {
   await page.route(`**/api/v1/instruments/${listingId}/quote?*`, (route) =>
     route.fulfill({ status: 404 }),
   );
+  await page.route(`**/api/v1/instruments/${listingId}/chart?*`, (route) =>
+    route.fulfill({ status: 404 }),
+  );
   await page.route(
     `**/api/v1/companies/${issuerId}/statements/*?*`,
     (route) => {
@@ -140,6 +143,382 @@ async function mockCompany(page: Page, market: "US" | "IN") {
     }),
   );
 }
+
+async function mockChart(
+  page: Page,
+  market: "US" | "IN",
+  permission: () =>
+    "allowed" | "derive-denied" | "storage-denied" | "study-error" = () =>
+    "allowed",
+  single = false,
+  delayStudy?: () => Promise<void>,
+) {
+  const currency = market === "US" ? "USD" : "INR";
+  const source = {
+    id: listingId,
+    dataset_id: issuerId,
+    rights_version: 1,
+    feed_scope: "synthetic",
+    source_ref: sourceRef,
+    revision: 1,
+    published_at: "2024-06-27T17:00:00Z",
+    retrieved_at: filing.retrieved_at,
+  };
+  await page.route(
+    `**/api/v1/instruments/${listingId}/chart?*`,
+    async (route) => {
+      const url = new URL(route.request().url());
+      expect(url.searchParams.get("market")).toBe(market);
+      const basis = url.searchParams.get("adjustment");
+      const study = url.searchParams.get("study");
+      const oscillator = url.searchParams.get("oscillator");
+      const right = permission();
+      if (
+        right === "study-error" &&
+        (study !== "none" || oscillator !== "none")
+      )
+        return route.fulfill({ status: 503 });
+      const calculation = (
+        formula: string,
+        value: string,
+        unit = "currency",
+      ) => ({ formula, value, unit, formula_version: "1.0.0", reason: null });
+      const points = Array.from({ length: 8 }, (_, i) => {
+        const trading_date = `2024-06-${String(i + 20).padStart(2, "0")}`;
+        const status =
+          i === 2
+            ? "closed"
+            : i === 4 || (single && i !== 7)
+              ? "missing"
+              : i === 5
+                ? "unknown"
+                : "observed";
+        const observation =
+          status === "observed"
+            ? {
+                trading_date,
+                currency,
+                open: "49.5",
+                high: "52",
+                low: "49",
+                close: i === 7 ? "50.50000001" : "50",
+                starts_at: `${trading_date}T13:30:00Z`,
+                ends_at: `${trading_date}T17:00:00Z`,
+                source,
+              }
+            : null;
+        const studies =
+          observation && basis === "split_adjusted" && right !== "derive-denied"
+            ? [
+                ...(study === "sma"
+                  ? [
+                      single
+                        ? {
+                            ...calculation("sma", "0"),
+                            value: null,
+                            reason: "insufficient_history",
+                          }
+                        : calculation("sma", "49.75"),
+                    ]
+                  : []),
+                ...(oscillator === "rsi"
+                  ? [calculation("rsi", "56", "index")]
+                  : []),
+              ]
+            : [];
+        return {
+          trading_date,
+          status,
+          observation,
+          volume_exact:
+            observation && basis === "raw" ? "9007199254740993" : null,
+          studies,
+          change: null,
+        };
+      });
+      if (delayStudy && study !== "none") await delayStudy();
+      return route.fulfill({
+        json: {
+          ...demo,
+          instrument_id: listingId,
+          market,
+          adjustment: basis,
+          as_of: "2024-06-27T20:00:00Z",
+          start: "2024-06-20",
+          through: "2024-06-27",
+          study,
+          oscillator,
+          points: right === "storage-denied" ? [] : points,
+          reason:
+            right === "storage-denied"
+              ? "instrument_or_rights_unavailable"
+              : null,
+          calculation_reason:
+            right === "derive-denied"
+              ? "rights_unavailable"
+              : basis === "raw"
+                ? "split_adjusted_required"
+                : null,
+          actions:
+            right === "storage-denied"
+              ? []
+              : [
+                  {
+                    event_id: "fixture-event",
+                    kind: "cash_dividend",
+                    trading_date: "2024-06-21",
+                    ex_date: "2024-06-21",
+                    effective_date: "2024-06-21",
+                    factor_or_amount: "0.25",
+                    currency,
+                    source,
+                  },
+                  {
+                    event_id: "fixture-missing-split",
+                    kind: "split",
+                    trading_date: "2024-06-24",
+                    ex_date: "2024-06-24",
+                    effective_date: "2024-06-24",
+                    factor_or_amount: "2",
+                    currency: null,
+                    source,
+                  },
+                  {
+                    event_id: "fixture-missing-dividend",
+                    kind: "cash_dividend",
+                    trading_date: "2024-06-24",
+                    ex_date: "2024-06-24",
+                    effective_date: "2024-06-24",
+                    factor_or_amount: "0.5",
+                    currency,
+                    source,
+                  },
+                ],
+        },
+      });
+    },
+  );
+}
+
+test("Price history controls, exact values, indicator selection and event disclosure", async ({
+  page,
+}) => {
+  await mockCompany(page, "US");
+  await mockChart(page, "US");
+  await page.goto(`/companies/${listingId}?market=US`);
+  const chart = page.getByRole("region", { name: "Price history" });
+  await expect(chart.getByText("50.50000001 USD").first()).toBeVisible();
+  await expect(chart.locator("canvas").first()).toBeVisible();
+  await chart.getByText("Indicators", { exact: true }).click();
+  await expect(chart.getByLabel("Price overlay")).toHaveValue("none");
+  await expect(chart.getByLabel("Separate indicator")).toHaveValue("none");
+  await chart.getByLabel("Price overlay").selectOption("sma");
+  await expect(chart.getByText("SMA 20 · 49.7500 USD")).toBeVisible();
+  await chart.getByLabel("Separate indicator").selectOption("rsi");
+  await expect(
+    chart.getByText("Wilder RSI 14 · 56.0000 (index)"),
+  ).toBeVisible();
+  await chart.getByRole("button", { name: "Candles" }).press("Enter");
+  await expect(chart.getByRole("button", { name: "Candles" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  for (const name of ["Zoom in", "Zoom out", "Pan left", "Pan right", "Reset"])
+    await chart.getByRole("button", { name, exact: true }).press("Enter");
+  await chart.getByText("View data table (OHLCV)").press("Enter");
+  await chart.getByRole("button", { name: "1W", exact: true }).press("Enter");
+  await expect(chart.getByRole("row", { name: /20 Jun 2024/ })).toHaveCount(0);
+  await chart.getByRole("button", { name: "All", exact: true }).press("Enter");
+  await expect(chart.getByRole("row", { name: /20 Jun 2024/ })).toBeVisible();
+  await chart.getByRole("button", { name: /Previous session/ }).press("Enter");
+  await expect(chart.getByText("26 Jun 2024 · Observed")).toBeVisible();
+  await chart.getByRole("button", { name: /Next session/ }).press("Enter");
+  await expect(chart.getByText("27 Jun 2024 · Observed")).toBeVisible();
+  await expect(chart.getByRole("row", { name: /24 Jun 2024/ })).toContainText(
+    "Missing session",
+  );
+  await expect(chart.getByRole("row", { name: /25 Jun 2024/ })).toContainText(
+    "Calendar unknown",
+  );
+  await expect(chart.getByRole("row", { name: /22 Jun 2024/ })).toContainText(
+    "Market closed",
+  );
+  await chart.getByText(/Corporate actions/).click();
+  await chart.getByRole("button", { name: /21 Jun 2024 · Dividend/ }).click();
+  await expect(chart.getByText("Cash dividend 0.25 USD")).toBeVisible();
+  await expect(chart.getByText("21 Jun 2024 · Observed")).toBeVisible();
+  await chart.getByRole("button", { name: "Dismiss event details" }).click();
+  await expect(
+    chart.getByRole("button", { name: /21 Jun 2024 · Dividend/ }),
+  ).toBeFocused();
+  await chart.getByLabel("Price basis").selectOption("raw");
+  await expect(
+    chart.getByText(/Synthetic historical data · Unadjusted/),
+  ).toBeVisible();
+  await chart.getByText("View data table (OHLCV)").click();
+  await expect(
+    chart.getByRole("table").getByText("9007199254740993").first(),
+  ).toBeVisible();
+});
+
+test("A delayed authorized indicator response cannot outlive a denied base refresh", async ({
+  page,
+}) => {
+  let rights: "allowed" | "derive-denied" = "allowed";
+  let release!: () => void;
+  let started!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const requesting = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  await mockCompany(page, "US");
+  await mockChart(
+    page,
+    "US",
+    () => rights,
+    false,
+    async () => {
+      started();
+      await pending;
+    },
+  );
+  await page.goto(`/companies/${listingId}?market=US`);
+  const chart = page.getByRole("region", { name: "Price history" });
+  try {
+    await chart.getByText("Indicators", { exact: true }).click();
+    await chart.getByLabel("Price overlay").selectOption("sma");
+    await requesting;
+    rights = "derive-denied";
+    await chart.getByRole("button", { name: "Refresh history" }).click();
+    await expect(chart.getByText("50.50000001 USD").first()).toBeVisible();
+    release();
+    await chart
+      .getByText(/Indicators/)
+      .first()
+      .click();
+    await expect(
+      chart.getByText("Indicator calculation permission is unavailable."),
+    ).toBeVisible();
+    await expect(chart.getByText("SMA 20 · 49.7500 USD")).toHaveCount(0);
+  } finally {
+    release();
+  }
+});
+
+test("Single observation and a grouped event on a missing date stay explicit", async ({
+  page,
+}) => {
+  await mockCompany(page, "IN");
+  await mockChart(page, "IN", () => "allowed", true);
+  await page.goto(`/companies/${listingId}?market=IN`);
+  const chart = page.getByRole("region", { name: "Price history" });
+  await expect(chart.locator("canvas").first()).toBeVisible();
+  await chart.getByText("Indicators", { exact: true }).click();
+  await chart.getByLabel("Price overlay").selectOption("sma");
+  await expect(
+    chart.getByText(/SMA 20 · Insufficient compatible history/),
+  ).toBeVisible();
+  await chart.getByText(/Corporate actions/).click();
+  await chart
+    .getByRole("button", { name: /24 Jun 2024 · Split \/ Dividend/ })
+    .click();
+  await expect(chart.getByText("24 Jun 2024 · Missing session")).toBeVisible();
+  await expect(
+    chart.getByText("No price observation for this date."),
+  ).toBeVisible();
+  const detail = chart.getByRole("region", { name: "Events on 24 Jun 2024" });
+  await expect(detail.getByText("Split factor 2:1")).toBeVisible();
+  await expect(detail.getByText("Cash dividend 0.5 INR")).toBeVisible();
+});
+
+test("Chart refresh drops revoked indicator and storage payloads, and preserves prices on study errors", async ({
+  page,
+}) => {
+  let mode: "allowed" | "derive-denied" | "storage-denied" | "study-error" =
+    "allowed";
+  await mockCompany(page, "US");
+  await mockChart(page, "US", () => mode);
+  await page.goto(`/companies/${listingId}?market=US`);
+  const chart = page.getByRole("region", { name: "Price history" });
+  await expect(chart.locator("canvas").first()).toBeVisible();
+  await chart.getByText("Indicators", { exact: true }).click();
+  mode = "study-error";
+  await chart.getByLabel("Price overlay").selectOption("sma");
+  await expect(chart.getByText("Indicators unavailable.")).toBeVisible();
+  await expect(chart.getByText("50.50000001 USD").first()).toBeVisible();
+  mode = "allowed";
+  await chart.getByRole("button", { name: "Retry indicators" }).click();
+  await expect(chart.getByText("SMA 20 · 49.7500 USD")).toBeVisible();
+  mode = "derive-denied";
+  await chart.getByRole("button", { name: "Refresh history" }).click();
+  await expect(chart.getByText("50.50000001 USD").first()).toBeVisible();
+  await expect(chart.getByText("SMA 20 · 49.7500 USD")).toHaveCount(0);
+  mode = "storage-denied";
+  await chart.getByRole("button", { name: "Refresh history" }).click();
+  await expect(chart.getByText("Price history unavailable.")).toBeVisible();
+  await expect(chart.locator("canvas")).toHaveCount(0);
+});
+
+test("India company Home navigation preserves market and quote fallback names its basis", async ({
+  page,
+}) => {
+  await mockCompany(page, "IN");
+  await page.route(`**/api/v1/instruments/${listingId}/quote?*`, (route) =>
+    route.fulfill({
+      json: {
+        ...demo,
+        instrument_id: listingId,
+        adjustment: "raw",
+        currency: "INR",
+        availability: "available",
+        freshness: "stale",
+        price: "101",
+        as_of: "2024-07-03T10:00:00Z",
+        source: { source_ref: sourceRef, feed_scope: "synthetic" },
+      },
+    }),
+  );
+  await page.goto(`/companies/${listingId}?market=IN`);
+  const chart = page.getByRole("region", { name: "Price history" });
+  await expect(
+    chart.getByText("Separate unadjusted historical quote"),
+  ).toBeVisible();
+  await expect(chart.getByText("Price history unavailable.")).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "Primary" })
+    .getByRole("link", { name: "Home" })
+    .click();
+  await expect(page).toHaveURL(/\?market=IN$/);
+  await expect(
+    page.getByRole("main").getByRole("radio", { name: "India" }),
+  ).toBeChecked();
+});
+
+test("Chart rejects an invalid observation response, then retries safely", async ({
+  page,
+}) => {
+  await mockCompany(page, "IN");
+  await mockChart(page, "IN");
+  await page.route(
+    `**/api/v1/instruments/${listingId}/chart?*`,
+    (route) =>
+      route.fulfill({
+        json: { ...demo, market: "US", instrument_id: issuerId, points: [] },
+      }),
+    { times: 1 },
+  );
+  await page.goto(`/companies/${listingId}?market=IN`);
+  const chart = page.getByRole("region", { name: "Price history" });
+  await expect(chart.getByText("Couldn’t load price history.")).toBeVisible();
+  await expect(chart.locator("canvas")).toHaveCount(0);
+  await chart.getByRole("button", { name: "Retry history" }).press("Enter");
+  await expect(
+    chart.getByText(/Synthetic historical data · Split-adjusted · XNSE/),
+  ).toBeVisible();
+  await expect(chart.locator("canvas").first()).toBeVisible();
+});
 
 test("Company research keeps filing periods, revisions and the exact listing", async ({
   page,
@@ -242,6 +621,7 @@ for (const width of [320, 390, 768, 1440]) {
   }, info) => {
     await page.setViewportSize({ width, height: 930 });
     await mockCompany(page, "IN");
+    await mockChart(page, "IN");
     await page.goto(`/companies/${listingId}?market=IN`);
     const main = page.getByRole("main");
     for (const colorScheme of ["light", "dark"] as const) {

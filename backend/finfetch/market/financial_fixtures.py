@@ -18,6 +18,8 @@ from finfetch.market.financial_contracts import (
 from finfetch.market.fixtures import LISTINGS
 
 FIRST_SESSION = date(2024, 7, 3)
+HISTORY_START = date(2024, 5, 13)
+EARLIER_SPLIT = date(2024, 6, 17)
 MIDDLE_SESSION = date(2024, 7, 4)
 LAST_SESSION = date(2024, 7, 5)
 LAST_CLOSE: dict[MarketCode, datetime] = {
@@ -116,6 +118,58 @@ def financial_fixture(market: MarketCode) -> FinancialBatch:
         source_ref=source,
         published_at=first_close,
     )
+    # A bounded invented calendar and compatible pre-split history. No actual
+    # exchange calendar or market prices are implied by these fixtures.
+    history_days: list[CalendarDay] = []
+    history_bars: list[CandleInput] = []
+    for offset in range((FIRST_SESSION - HISTORY_START).days):
+        day = HISTORY_START + timedelta(days=offset)
+        is_open = day.weekday() < 5
+        starts = datetime.combine(day, opening.time(), tzinfo=UTC)
+        ends = datetime.combine(day, LAST_CLOSE[market].time(), tzinfo=UTC)
+        history_days.append(
+            CalendarDay(
+                exchange_mic=listing.exchange_mic,
+                trading_date=day,
+                opens_at=starts if is_open else None,
+                closes_at=ends if is_open else None,
+            )
+        )
+        if is_open:
+            price = Decimal(84 + offset % 13 + offset // 5)
+            factor = 2 if day < EARLIER_SPLIT else 1
+            candle = CandleInput(
+                instrument_id=listing.instrument_id,
+                trading_date=day,
+                currency=listing.currency,
+                starts_at=starts,
+                ends_at=ends,
+                adjustment="raw",
+                open=(price + (1 if offset % 3 == 0 else -1)) * factor,
+                high=(price + 2) * factor,
+                low=(price - 2) * factor,
+                close=price * factor,
+                volume=1000 + offset * 17,
+                source_ref=source,
+                published_at=ends,
+                revision=2,
+            )
+            history_bars.extend(
+                (
+                    candle,
+                    candle.model_copy(
+                        update={
+                            "adjustment": "split_adjusted",
+                            "open": candle.open / (2 * factor),
+                            "high": candle.high / (2 * factor),
+                            "low": candle.low / (2 * factor),
+                            "close": candle.close / (2 * factor),
+                            "volume": None,
+                            "published_at": LAST_CLOSE[market],
+                        }
+                    ),
+                )
+            )
     return FinancialBatch(
         market=market,
         sessions=(
@@ -125,6 +179,7 @@ def financial_fixture(market: MarketCode) -> FinancialBatch:
                 opens_at=opening,
                 closes_at=first_close,
             ),
+            *history_days,
             middle,
             CalendarDay(
                 exchange_mic=listing.exchange_mic,
@@ -154,8 +209,11 @@ def financial_fixture(market: MarketCode) -> FinancialBatch:
                     "low": "49.5",
                     "close": "50.5",
                     "volume": None,
+                    "revision": 2,
+                    "published_at": LAST_CLOSE[market],
                 }
             ),
+            *history_bars,
         ),
         filings=(original, amended),
         facts=(
@@ -188,6 +246,27 @@ def financial_fixture(market: MarketCode) -> FinancialBatch:
             *statement_facts,
         ),
         actions=(
+            ActionInput(
+                instrument_id=listing.instrument_id,
+                event_id="demo-earlier-split",
+                kind="split",
+                ex_date=EARLIER_SPLIT,
+                effective_date=EARLIER_SPLIT,
+                factor_or_amount=Decimal("2"),
+                source_ref=source,
+                published_at=datetime(2024, 6, 14, 16, tzinfo=UTC),
+            ),
+            ActionInput(
+                instrument_id=listing.instrument_id,
+                event_id="demo-earlier-cash",
+                kind="cash_dividend",
+                ex_date=date(2024, 6, 17),
+                effective_date=date(2024, 6, 17),
+                factor_or_amount=Decimal("0.25"),
+                currency=listing.currency,
+                source_ref=source,
+                published_at=datetime(2024, 6, 14, 16, tzinfo=UTC),
+            ),
             ActionInput(
                 instrument_id=listing.instrument_id,
                 event_id="demo-split",

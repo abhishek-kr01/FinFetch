@@ -62,9 +62,20 @@ Choose a new window for an incremental job and omit `--backfill`. Matching datas
 
 `observe` requires the seeded catalog listings. It stores synthetic sessions, prices, filings, facts, actions and a metric snapshot with its source fact. An exact replay preserves the first retrieval timestamp. A changed observation requires a new revision. This is an internal development command on a disposable database.
 
+After the 24-hour fixture retention window, explicitly revalidate the catalog and financial fixtures under their current unexpired local grants:
+
+```text
+uv run --locked python -m finfetch.market.worker refresh --market US
+uv run --locked python -m finfetch.market.worker refresh --market IN
+```
+
+Refresh records revalidation separately from first retrieval, preserves revision/publication history and does not renew revoked or expired grants. If the 30-day fixture entitlement expires, review its disposition or use a fresh disposable V2 fixture database. Never repurpose this operation for real provider data. Split-adjusted fixture history is published at the final verified synthetic split snapshot, July 5, 2024; earlier as-of reads can use raw prices, with raw derived returns disabled until verified adjustment coverage is available.
+
 To inspect the typed research responses, set `FINFETCH_RESEARCH_FIXTURES=true` in the ignored V2 backend environment and run the backend on loopback. Open its local API docs or query `/api/v1/instruments?market=US&q=SYNTH` and `/api/v1/research/capabilities?market=US`. The catalog returns the listing and issuer UUIDs for quote, candle and financial routes. Use fixture-era cutoffs such as `2024-07-03T18:00:00Z` for US quotes. `as_of` limits publication time. The installed observation and display grants still apply at request time. Hosted and default configurations keep these routes disabled. [Research details](docs/PROJECT_STATUS.md#m2d-financial-calculations-and-research-apis)
 
 Home shows one labeled historical demo quote per market when those same fixture gates and stored observations allow it. The as-of time is the original fixture close in the listing time zone. Home reports unavailable data until the fixtures are enabled, seeded and eligible for display.
+
+Company Overview includes the opt-in synthetic daily price history. Run the same `observe` command in the disposable fixture database to add the bounded May–July 2024 history. The chart API is `/api/v1/instruments/{instrument_id}/chart?market=US&adjustment=split_adjusted`. Indicator choices are optional and remain disabled by default. Raw volume, missing dates, price basis and historical source details are visible in the chart and its expandable table. Real market capabilities remain gated.
 
 ### SEC EDGAR access probe
 

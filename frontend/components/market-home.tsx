@@ -1,14 +1,16 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef } from "react";
+import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { AppShell, SearchCompaniesButton } from "@/components/app-shell";
 import { MarketSelector } from "@/components/market-selector";
 import { readMarketHome, type HomeSample } from "@/lib/api/market-home";
-import { markets, type Market } from "@/lib/market";
+import { markets, readMarket, type Market } from "@/lib/market";
 
-export function MarketHome() {
-  const [market, setMarket] = useState<Market>("US");
+export function MarketHome({ initialMarket }: { initialMarket: Market }) {
+  const params = useSearchParams();
+  const market = params ? readMarket(params.get("market")) : initialMarket;
   const status = useRef<HTMLParagraphElement>(null);
   const marketName = markets[market].name;
   const snapshot = useQuery({
@@ -31,7 +33,16 @@ export function MarketHome() {
       <p className="secondary-text">
         Choose a market to see available data and start researching.
       </p>
-      <MarketSelector value={market} onChange={setMarket} />
+      <MarketSelector
+        value={market}
+        onChange={(next) =>
+          window.history.pushState(
+            null,
+            "",
+            next === "US" ? "/" : "/?market=IN",
+          )
+        }
+      />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <p
           ref={status}

@@ -38,6 +38,7 @@ class ObservationSource(BaseModel):
     revision: int
     published_at: datetime
     retrieved_at: datetime
+    revalidated_at: datetime | None = None
 
 
 class InstrumentView(DemoResponse):
@@ -63,6 +64,7 @@ class InstrumentPage(DemoResponse):
 
 class QuoteView(DemoResponse):
     instrument_id: UUID
+    adjustment: Literal["raw"] = "raw"
     currency: str | None = None
     price: Decimal | None = None
     freshness: Literal["eod", "stale", "unavailable"] = "unavailable"
@@ -104,8 +106,48 @@ class CandleSeries(DemoResponse):
     bars: list[CandleView] = Field(default_factory=list)
     missing_sessions: list[date] = Field(default_factory=list)
     unknown_dates: list[date] = Field(default_factory=list)
+    closed_dates: list[date] = Field(default_factory=list)
     status: Literal["complete", "partial", "unavailable"] = "unavailable"
     reason: str | None = None
+
+
+PriceStudy = Literal["none", "sma", "ema", "bollinger"]
+Oscillator = Literal["none", "rsi", "macd"]
+
+
+class ChartPoint(BaseModel):
+    trading_date: date
+    observation: CandleView | None = None
+    volume_exact: str | None = None
+    status: Literal["observed", "missing", "unknown", "closed"]
+    studies: list[Calculation] = Field(default_factory=list)
+    change: Calculation | None = None
+
+
+class ChartAction(BaseModel):
+    event_id: str
+    kind: Literal["split", "cash_dividend"]
+    trading_date: date
+    ex_date: date
+    effective_date: date
+    factor_or_amount: Decimal
+    currency: str | None
+    source: ObservationSource
+
+
+class ChartHistory(DemoResponse):
+    instrument_id: UUID
+    market: MarketCode
+    adjustment: Adjustment
+    as_of: datetime
+    start: date
+    through: date
+    study: PriceStudy
+    oscillator: Oscillator
+    points: list[ChartPoint] = Field(default_factory=list)
+    actions: list[ChartAction] = Field(default_factory=list)
+    reason: str | None = None
+    calculation_reason: str | None = None
 
 
 class MetricValue(Calculation):

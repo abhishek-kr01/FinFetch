@@ -13,6 +13,7 @@ from finfetch.market.catalog_store import store_catalog
 from finfetch.market.contracts import CatalogScope, MarketCode, Operation
 from finfetch.market.financial_contracts import FinancialBatch
 from finfetch.market.financial_fixtures import (
+    LAST_CLOSE,
     MIDDLE_SESSION,
     financial_dataset_id,
     financial_fixture,
@@ -23,7 +24,8 @@ from finfetch.market.financial_store import (
     store_financial_batch,
 )
 from finfetch.market.fixtures import SyntheticCatalog, dataset_id
-from finfetch.market.models import DatasetRight
+from finfetch.market.models import DatasetRight, InstrumentSymbol
+from finfetch.market.research import Research
 from finfetch.market.service import (
     CatalogUnavailable,
     fetch_catalog,
@@ -31,6 +33,7 @@ from finfetch.market.service import (
 )
 from finfetch.market.worker import (
     ingest_financial_fixture,
+    refresh_fixtures,
     seed_synthetic_catalog,
 )
 from finfetch.settings import Settings
@@ -97,11 +100,11 @@ def test_financial_pipeline_preserves_revisions_basis_calendars_and_rights() -> 
                     await ingest_financial_fixture(db, settings, market)
                     await store_financial_batch(db, settings, scope, batch)
                     for table, count in (
-                        (tables.candles, 2),
+                        (tables.candles, len(batch.candles)),
                         (tables.quotes, 1),
                         (tables.filings, 2),
                         (tables.facts, 18),
-                        (tables.actions, 2),
+                        (tables.actions, len(batch.actions)),
                         (tables.metrics, 1),
                     ):
                         assert (
@@ -118,7 +121,11 @@ def test_financial_pipeline_preserves_revisions_basis_calendars_and_rights() -> 
                                 tables.candles.c.open,
                                 tables.candles.c.volume,
                                 tables.candles.c.source_ref,
-                            ).filter_by(dataset_id=scope.dataset_id, adjustment="raw")
+                            ).filter_by(
+                                dataset_id=scope.dataset_id,
+                                adjustment="raw",
+                                trading_date=first.trading_date,
+                            )
                         )
                     ).one()
                     assert written.open == Decimal("100.00000001")
@@ -151,6 +158,67 @@ def test_financial_pipeline_preserves_revisions_basis_calendars_and_rights() -> 
                             dataset_id=scope.dataset_id, accession="demo-amended"
                         )
                     )
+                    # Age only the disposable observations; expiry denies reads,
+                    # explicit revalidation restores access without changing revisions.
+                    before = datetime.now(UTC) - timedelta(hours=25)
+                    for table in (
+                        tables.quotes,
+                        tables.candles,
+                        tables.filings,
+                        tables.facts,
+                        tables.actions,
+                        tables.metrics,
+                    ):
+                        await db.execute(
+                            update(table)
+                            .where(table.c.dataset_id == scope.dataset_id)
+                            .values(retrieved_at=before, revalidated_at=None)
+                        )
+                    denied = await Research(
+                        db, settings, market, datetime.now(UTC)
+                    ).quote(first.instrument_id, LAST_CLOSE[market])
+                    assert denied.price is None
+                    await refresh_fixtures(db, settings, market)
+                    await refresh_fixtures(db, settings, market)
+                    restored = await Research(
+                        db, settings, market, datetime.now(UTC)
+                    ).quote(first.instrument_id, LAST_CLOSE[market])
+                    assert (
+                        restored.price == Decimal(101) and restored.source is not None
+                    )
+                    assert (
+                        restored.source.retrieved_at == before
+                        and restored.source.revalidated_at is not None
+                    )
+                    assert restored.source.revalidated_at > before
+                    await db.execute(
+                        update(InstrumentSymbol)
+                        .where(InstrumentSymbol.dataset_id == catalog_scope.dataset_id)
+                        .values(recorded_at=before)
+                    )
+                    assert (
+                        await Research(db, settings, market, datetime.now(UTC)).quote(
+                            first.instrument_id, LAST_CLOSE[market]
+                        )
+                    ).price is None
+                    await refresh_fixtures(db, settings, market)
+                    assert (
+                        await Research(db, settings, market, datetime.now(UTC)).quote(
+                            first.instrument_id, LAST_CLOSE[market]
+                        )
+                    ).price == Decimal(101)
+                    async with db.begin_nested() as expired:
+                        await db.execute(
+                            update(DatasetRight)
+                            .where(DatasetRight.dataset_id == scope.dataset_id)
+                            .values(
+                                reviewed_at=datetime.now(UTC) - timedelta(days=31),
+                                expires_at=datetime.now(UTC) - timedelta(days=1),
+                            )
+                        )
+                        with pytest.raises(CatalogUnavailable):
+                            await refresh_fixtures(db, settings, market)
+                        await expired.rollback()
                     assert await db.scalar(
                         select(tables.metrics.c.input_fact_id).filter_by(
                             dataset_id=scope.dataset_id
@@ -175,8 +243,11 @@ def test_financial_pipeline_preserves_revisions_basis_calendars_and_rights() -> 
                             )
                     await db.execute(
                         update(tables.candles)
-                        .where(tables.candles.c.dataset_id == scope.dataset_id)
-                        .values(retrieved_at=fixture_retrieved)
+                        .where(
+                            tables.candles.c.dataset_id == scope.dataset_id,
+                            tables.candles.c.adjustment == "raw",
+                        )
+                        .values(retrieved_at=fixture_retrieved, revalidated_at=None)
                     )
                     friday = batch.sessions[-1].closes_at
                     assert friday
@@ -228,6 +299,8 @@ def test_financial_pipeline_preserves_revisions_basis_calendars_and_rights() -> 
                     ) == ("unavailable", "rights_unavailable")
                     with pytest.raises(CatalogUnavailable):
                         await store_financial_batch(db, settings, scope, batch)
+                    with pytest.raises(CatalogUnavailable):
+                        await refresh_fixtures(db, settings, market)
         finally:
             await database.close()
 

@@ -64,6 +64,7 @@ const metrics = z.object({
 });
 const quote = z.object({
   ...demo,
+  adjustment: z.literal("raw"),
   instrument_id: z.uuid(),
   currency: z.string().nullable(),
   availability: z.enum(["available", "unavailable"]),

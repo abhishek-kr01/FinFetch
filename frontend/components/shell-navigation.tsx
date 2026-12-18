@@ -101,7 +101,9 @@ export function ShellNavigation({
                     href={
                       item.id === "explore" && market === "IN"
                         ? exploreHref({ market, q: "" })
-                        : item.href
+                        : item.id === "home" && market === "IN"
+                          ? "/?market=IN"
+                          : item.href
                     }
                     onClick={onNavigate}
                   >

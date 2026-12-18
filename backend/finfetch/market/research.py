@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import Date, RowMapping, Select, Table, cast, func, or_, select
@@ -9,10 +9,16 @@ from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from finfetch.market import financial_tables as tables
-from finfetch.market.calculations import Calculation, indicators, net_margin, price_math
+from finfetch.market.calculations import (
+    Calculation,
+    Formula,
+    indicators,
+    net_margin,
+    price_math,
+)
 from finfetch.market.contracts import CatalogScope, MarketCode, Operation
 from finfetch.market.financial_contracts import Adjustment
-from finfetch.market.financial_fixtures import financial_dataset_id
+from finfetch.market.financial_fixtures import LAST_CLOSE, financial_dataset_id
 from finfetch.market.financial_store import CAPABILITY
 from finfetch.market.fixtures import dataset_id
 from finfetch.market.models import Exchange, Instrument, Issuer
@@ -21,6 +27,9 @@ from finfetch.market.research_contracts import (
     STATEMENT_CONCEPTS,
     CandleSeries,
     CandleView,
+    ChartAction,
+    ChartHistory,
+    ChartPoint,
     FinancialFact,
     Financials,
     InstrumentPage,
@@ -28,6 +37,8 @@ from finfetch.market.research_contracts import (
     IssuerMetrics,
     MetricValue,
     ObservationSource,
+    Oscillator,
+    PriceStudy,
     QuoteView,
     SeriesMetrics,
     StatementCadence,
@@ -98,8 +109,9 @@ class Research:
             table.c.dataset_id == grant.dataset_id,
             table.c.rights_version == grant.version,
             table.c.feed_scope == "synthetic",
-            table.c.retrieved_at > grant.retained_since,
-            table.c.retrieved_at <= self.now,
+            func.coalesce(table.c.revalidated_at, table.c.retrieved_at)
+            > grant.retained_since,
+            func.coalesce(table.c.revalidated_at, table.c.retrieved_at) <= self.now,
             table.c.published_at <= as_of,
         )
 
@@ -301,6 +313,9 @@ class Research:
             if close is not None and close <= as_of
         }
         scope_end = min(through, await self.trading_day(as_of))
+        result.closed_dates = sorted(
+            day for day, close in calendar.items() if close is None and day <= scope_end
+        )
         result.unknown_dates = [
             day
             for offset in range((scope_end - start).days + 1)
@@ -317,6 +332,13 @@ class Research:
                         c.adjustment == basis,
                         c.trading_date.in_(expected),
                         c.ends_at <= as_of,
+                        # The synthetic adjusted snapshot is only published once
+                        # the final fixture split has taken effect. Older fixture
+                        # revisions wrongly published it earlier.
+                        or_(
+                            c.adjustment != "split_adjusted",
+                            c.published_at >= LAST_CLOSE[self.market],
+                        ),
                     )
                     .ext(distinct_on(c.trading_date))
                     .order_by(c.trading_date, c.published_at.desc(), c.revision.desc())
@@ -345,6 +367,109 @@ class Research:
             )
         return result
 
+    async def chart_history(
+        self,
+        instrument_id: UUID,
+        start: date,
+        through: date,
+        basis: Adjustment,
+        as_of: datetime,
+        study: PriceStudy,
+        oscillator: Oscillator,
+    ) -> ChartHistory:
+        result = ChartHistory(
+            instrument_id=instrument_id,
+            market=self.market,
+            adjustment=basis,
+            as_of=as_of,
+            start=start,
+            through=through,
+            study=study,
+            oscillator=oscillator,
+        )
+        series = await self.candles(instrument_id, start, through, basis, as_of)
+        if not series.bars:
+            result.reason = series.reason
+            return result
+        display = await self.rights_window(financial=True)
+        derived = await self.rights_window(financial=True, derive=True)
+        if display is None:
+            result.reason = "rights_unavailable"
+            return result
+        result.calculation_reason = (
+            "rights_unavailable"
+            if derived is None
+            else "split_adjusted_required"
+            if basis != "split_adjusted"
+            else None
+        )
+        by_date = {bar.trading_date: bar for bar in series.bars}
+        known_sessions = set(by_date) | set(series.missing_sessions)
+        a = tables.actions.c
+        # Choose the latest permitted revision before mapping to the calendar.
+        latest = (
+            self.observations(tables.actions, display, as_of)
+            .where(
+                a.instrument_id == instrument_id,
+            )
+            .ext(distinct_on(a.event_id))
+            .order_by(a.event_id, a.published_at.desc(), a.revision.desc())
+        )
+        action_rows = (await self.db.execute(latest)).mappings().all()
+        for row in action_rows:
+            day = row["effective_date"] if row["kind"] == "split" else row["ex_date"]
+            if day in known_sessions and (
+                row["currency"] is None or row["currency"] == series.bars[0].currency
+            ):
+                result.actions.append(
+                    ChartAction.model_validate(
+                        {**row, "trading_date": day, "source": source(row)}
+                    )
+                )
+        result.actions.sort(key=lambda event: (event.trading_date, event.event_id))
+        formulas: set[Formula] = set()
+        if study == "bollinger":
+            formulas.update(("sma", "bollinger_lower", "bollinger_upper"))
+        elif study != "none":
+            formulas.add(study)
+        if oscillator != "none":
+            formulas.add(oscillator)
+        closes: list[Decimal] = []
+        for offset in range((through - start).days + 1):
+            day = start + timedelta(days=offset)
+            bar = by_date.get(day)
+            if bar is None:
+                status: Literal["closed", "missing", "unknown"] = (
+                    "closed"
+                    if day in series.closed_dates
+                    else "missing"
+                    if day in series.missing_sessions
+                    else "unknown"
+                )
+                result.points.append(ChartPoint(trading_date=day, status=status))
+                if status != "closed":
+                    closes.clear()
+                continue
+            point = ChartPoint(
+                trading_date=day,
+                status="observed",
+                observation=bar,
+                volume_exact=str(bar.volume) if bar.volume is not None else None,
+            )
+            if result.calculation_reason is None:
+                point.change = price_math(
+                    "price_change", closes[-1] if closes else None, bar.close
+                )
+                closes.append(bar.close)
+                if formulas:
+                    point.studies = [
+                        value
+                        for value in indicators(closes)
+                        if value.formula in formulas
+                    ]
+            result.points.append(point)
+        return result
+
     async def series_metrics(
         self,
         instrument_id: UUID,
@@ -361,26 +486,9 @@ class Research:
         failure = series.reason
         if series.missing_sessions or series.unknown_dates:
             failure = "incomplete_series"
-        if not failure and basis == "raw" and len(bars) >= 2:
-            grant = await self.rights_window(financial=True, derive=True)
-            a = tables.actions.c
-            if grant is None:
-                failure = "rights_unavailable"
-            elif (
-                await self.db.scalar(
-                    self.observations(tables.actions, grant, as_of)
-                    .with_only_columns(a.id)
-                    .where(
-                        a.instrument_id == instrument_id,
-                        a.kind == "split",
-                        a.effective_date > bars[0].trading_date,
-                        a.effective_date <= bars[-1].trading_date,
-                    )
-                    .limit(1)
-                )
-                is not None
-            ):
-                failure = "split_requires_adjusted_series"
+        if not failure and basis == "raw":
+            # Absence of an eligible action is not evidence of complete split coverage.
+            failure = "split_requires_adjusted_series"
         endpoints = [bars[0].source, bars[-1].source] if len(bars) >= 2 else []
         years = None
         if endpoints:

@@ -1,6 +1,6 @@
 import asyncio
 import os
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, localcontext
 from uuid import uuid4
 
@@ -17,7 +17,11 @@ from finfetch.market import financial_tables as tables
 from finfetch.market.calculations import indicators, net_margin, price_math
 from finfetch.market.catalog_store import store_catalog
 from finfetch.market.contracts import CatalogScope, MarketCode, Operation
-from finfetch.market.financial_fixtures import financial_dataset_id, financial_fixture
+from finfetch.market.financial_fixtures import (
+    LAST_CLOSE,
+    financial_dataset_id,
+    financial_fixture,
+)
 from finfetch.market.financial_store import store_financial_batch
 from finfetch.market.fixtures import LISTINGS, SyntheticCatalog, dataset_id
 from finfetch.market.models import DatasetRight
@@ -118,17 +122,19 @@ async def prepare_research_database(session: AsyncSession, settings: Settings) -
         await ingest_financial_fixture(session, settings, market)
         batch = financial_fixture(market)
         added = []
-        for day in batch.sessions[1:]:
+        for day in batch.sessions[-2:]:
             if day.closes_at is None:
                 continue
-            for base in batch.candles:
+            for base in batch.candles[:2]:
                 added.append(
                     base.model_copy(
                         update={
                             "trading_date": day.trading_date,
                             "starts_at": day.opens_at,
                             "ends_at": day.closes_at,
-                            "published_at": day.closes_at,
+                            "published_at": LAST_CLOSE[market]
+                            if base.adjustment == "split_adjusted"
+                            else day.closes_at,
                             "open": "55",
                             "high": "56",
                             "low": "54",
@@ -320,6 +326,163 @@ def test_versioned_us_and_india_research_contracts() -> None:
                             series["bars"]
                         ) == (2 if market == "US" else 3)
                         assert series["bars"][0]["volume"] is None
+                        chart = (
+                            await client.get(
+                                address + "/chart", params={"market": market}
+                            )
+                        ).json()
+                        assert (
+                            chart["data_mode"] == "synthetic"
+                            and chart["market"] == market
+                        )
+                        observed = [
+                            point for point in chart["points"] if point["observation"]
+                        ]
+                        assert len(observed) >= 26
+                        assert all(not point["studies"] for point in observed)
+                        assert all(point["volume_exact"] is None for point in observed)
+                        assert len(chart["actions"]) == 4
+                        assert {
+                            action["trading_date"] for action in chart["actions"]
+                        } == {"2024-06-17", "2024-07-05"}
+                        assert any(
+                            Decimal(point["observation"]["open"])
+                            > Decimal(point["observation"]["close"])
+                            for point in observed
+                        )
+                        prior = (
+                            await client.get(
+                                address + "/candles",
+                                params={
+                                    **params,
+                                    "through": "2024-07-03",
+                                    "as_of": "2024-07-03T22:00:00Z",
+                                    "adjustment": "split_adjusted",
+                                },
+                            )
+                        ).json()
+                        assert prior["bars"] == []
+                        raw_prior = (
+                            await client.get(
+                                address + "/candles",
+                                params={
+                                    **params,
+                                    "through": "2024-07-03",
+                                    "as_of": "2024-07-03T22:00:00Z",
+                                    "adjustment": "raw",
+                                },
+                            )
+                        ).json()
+                        assert Decimal(raw_prior["bars"][0]["close"]) == Decimal(101)
+                        chart_studies = (
+                            await client.get(
+                                address + "/chart",
+                                params={
+                                    "market": market,
+                                    "study": "bollinger",
+                                    "oscillator": "macd",
+                                },
+                            )
+                        ).json()
+                        plotted = [
+                            point
+                            for point in chart_studies["points"]
+                            if point["observation"]
+                        ]
+                        assert all(
+                            value["value"] is None for value in plotted[0]["studies"]
+                        )
+                        expected = {
+                            value.formula: value.value
+                            for value in indicators(
+                                [
+                                    Decimal(point["observation"]["close"])
+                                    for point in plotted
+                                ]
+                            )
+                        }
+                        assert {
+                            value["formula"]: Decimal(value["value"])
+                            for value in plotted[-1]["studies"]
+                        } == {
+                            name: expected[name]
+                            for name in (
+                                "sma",
+                                "bollinger_lower",
+                                "bollinger_upper",
+                                "macd",
+                            )
+                        }
+                        raw_chart = (
+                            await client.get(
+                                address + "/chart",
+                                params={
+                                    "market": market,
+                                    "adjustment": "raw",
+                                    "study": "sma",
+                                },
+                            )
+                        ).json()
+                        assert (
+                            raw_chart["calculation_reason"] == "split_adjusted_required"
+                        )
+                        assert any(
+                            point["volume_exact"] == "1000"
+                            for point in raw_chart["points"]
+                        )
+                        assert all(
+                            not point["studies"] for point in raw_chart["points"]
+                        )
+                        async with connection.begin_nested() as gap:
+                            async with database.sessions.begin() as session:
+                                await session.execute(
+                                    update(tables.candles)
+                                    .where(
+                                        tables.candles.c.dataset_id
+                                        == financial_dataset_id(market),
+                                        tables.candles.c.trading_date
+                                        == date(2024, 6, 19),
+                                    )
+                                    .values(
+                                        retrieved_at=datetime.now(UTC)
+                                        - timedelta(hours=25),
+                                        revalidated_at=None,
+                                    )
+                                )
+                            sparse = (
+                                await client.get(
+                                    address + "/chart",
+                                    params={
+                                        "market": market,
+                                        "study": "ema",
+                                        "oscillator": "rsi",
+                                    },
+                                )
+                            ).json()
+                            days = {
+                                point["trading_date"]: point
+                                for point in sparse["points"]
+                            }
+                            assert all(
+                                value["value"] is not None
+                                for value in days["2024-06-18"]["studies"]
+                            )
+                            assert (
+                                days["2024-06-19"]["status"] == "missing"
+                                and not days["2024-06-19"]["studies"]
+                            )
+                            assert days["2024-06-20"]["change"]["value"] is None
+                            assert all(
+                                value["reason"] == "insufficient_history"
+                                for value in days["2024-06-20"]["studies"]
+                            )
+                            await gap.rollback()
+                        assert (
+                            await client.get(
+                                address + "/chart",
+                                params={"market": "IN" if market == "US" else "US"},
+                            )
+                        ).json()["points"] == []
                         metrics = (
                             await client.get(address + "/metrics", params=params)
                         ).json()
@@ -523,6 +686,19 @@ def test_versioned_us_and_india_research_contracts() -> None:
                         )
                     ).json()
                     assert gated["observation_reads"] and not gated["calculations"]
+                    gated_chart = (
+                        await client.get(
+                            f"/api/v1/instruments/{LISTINGS['US'][0].instrument_id}/chart?market=US&study=sma"
+                        )
+                    ).json()
+                    assert (
+                        gated_chart["points"]
+                        and gated_chart["calculation_reason"] == "rights_unavailable"
+                    )
+                    assert all(
+                        not point["studies"] and point["change"] is None
+                        for point in gated_chart["points"]
+                    )
                     assert (await client.get(issuer + "/metrics?market=US")).json()[
                         "period"
                     ] is None
@@ -552,6 +728,11 @@ def test_versioned_us_and_india_research_contracts() -> None:
                     assert (await client.get("/api/v1/research/home?market=US")).json()[
                         "sample"
                     ] is None
+                    assert (
+                        await client.get(
+                            f"/api/v1/instruments/{LISTINGS['US'][0].instrument_id}/chart?market=US"
+                        )
+                    ).json()["points"] == []
                     assert (
                         await client.get(issuer + "/statements/income?market=US")
                     ).json()["latest"] is None
