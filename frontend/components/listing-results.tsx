@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { exchangeNames } from "@/lib/market";
 import type { Listing } from "@/lib/api/catalog";
+import { AddToWatchlist } from "@/components/watchlist-actions";
 
 export function ListingResults({
   rows,
@@ -45,6 +46,7 @@ export function ListingResults({
             <span className="secondary-text text-sm">{row.currency}</span>{" "}
             <span className="secondary-text text-sm">Equity</span>
           </Link>
+          <AddToWatchlist listing={row} inResults />
         </li>
       ))}
     </ul>

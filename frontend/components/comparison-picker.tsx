@@ -9,6 +9,7 @@ import {
   type Listing,
 } from "@/lib/api/catalog";
 import type { Selection } from "@/lib/comparison";
+import { errorMessage } from "@/lib/api/account";
 import { exchangeNames, markets, searchLimit, type Market } from "@/lib/market";
 
 export function ComparisonPicker({
@@ -16,20 +17,27 @@ export function ComparisonPicker({
   market: initialMarket,
   choose,
   replace,
+  watchlist = false,
+  disabled = false,
 }: {
-  selected: Selection[];
+  selected: Pick<Selection, "instrument_id">[];
   market: Market;
-  choose: (listing: Listing, replace?: number) => void;
+  choose: (listing: Listing, replace?: number) => void | Promise<void>;
   replace?: number;
+  watchlist?: boolean;
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [market, setMarket] = useState(initialMarket);
   const [text, setText] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const busy = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const query = useInfiniteQuery({
-    queryKey: ["catalog", "synthetic", "compare", market, text.trim()],
+    queryKey: ["catalog", "synthetic", "picker", market, text.trim()],
     queryFn: ({ signal, pageParam }) =>
       readCatalog({ market, q: text.trim() }, 5, pageParam, signal),
     initialPageParam: null as string | null,
@@ -49,15 +57,21 @@ export function ComparisonPicker({
         type="button"
         className="control"
         data-variant={
-          replace === undefined && selected.length < 2 ? "primary" : undefined
+          replace === undefined && (watchlist || selected.length < 2)
+            ? "primary"
+            : undefined
         }
-        disabled={replace === undefined && selected.length >= 5}
+        disabled={
+          disabled ||
+          (!watchlist && replace === undefined && selected.length >= 5)
+        }
         aria-haspopup="dialog"
         aria-label={
           replace === undefined ? label : `Replace listing ${replace + 1}`
         }
         onClick={() => {
           setMarket(initialMarket);
+          setError("");
           setOpen(true);
           dialog.current?.showModal();
           input.current?.focus();
@@ -72,7 +86,11 @@ export function ComparisonPicker({
         onClose={() => {
           setOpen(false);
           if (trigger.current?.disabled)
-            document.getElementById("comparison-count")?.focus();
+            document
+              .getElementById(
+                watchlist ? "watchlist-feedback" : "comparison-count",
+              )
+              ?.focus();
           else trigger.current?.focus();
         }}
       >
@@ -113,6 +131,11 @@ export function ComparisonPicker({
                   ? `${rows.length} listings · Synthetic example data`
                   : "No matching listings."}
         </p>
+        {error && (
+          <p role="alert" className="text-sm text-[var(--error)]">
+            {error}
+          </p>
+        )}
         {query.isError && !(query.error instanceof CatalogUnavailable) && (
           <button
             type="button"
@@ -142,14 +165,31 @@ export function ComparisonPicker({
                 <button
                   type="button"
                   className="control"
-                  aria-label={`${duplicate ? "Already selected" : "Select"} ${row.issuer_name} on ${exchangeNames[row.exchange_mic]}`}
-                  disabled={duplicate}
-                  onClick={() => {
-                    choose(row, replace);
-                    dialog.current?.close();
+                  aria-label={`${duplicate ? (watchlist ? "Already added" : "Already selected") : watchlist ? "Add" : "Select"} ${row.issuer_name} on ${exchangeNames[row.exchange_mic]}`}
+                  disabled={duplicate || saving}
+                  onClick={async () => {
+                    if (busy.current) return;
+                    busy.current = true;
+                    setSaving(true);
+                    setError("");
+                    try {
+                      await choose(row, replace);
+                      dialog.current?.close();
+                    } catch (failure) {
+                      setError(errorMessage(failure));
+                    } finally {
+                      busy.current = false;
+                      setSaving(false);
+                    }
                   }}
                 >
-                  {duplicate ? "Already selected" : "Select"}
+                  {duplicate
+                    ? watchlist
+                      ? "Already added"
+                      : "Already selected"
+                    : watchlist
+                      ? "Add"
+                      : "Select"}
                 </button>
               </li>
             );

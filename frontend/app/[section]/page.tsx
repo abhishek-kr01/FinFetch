@@ -2,7 +2,9 @@ import { notFound } from "next/navigation";
 import { AppShell } from "@/components/app-shell";
 import { destinations } from "@/components/shell-navigation";
 
-const restricted = destinations.filter((item) => !item.guest);
+const restricted = destinations.filter(
+  (item) => !item.guest && item.id !== "watchlists",
+);
 
 export const dynamicParams = false;
 

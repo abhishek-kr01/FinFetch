@@ -126,6 +126,42 @@ class Instrument(Base):
     kind: Mapped[str] = mapped_column(String(16), default="equity")
 
 
+class Watchlist(Base):
+    __tablename__ = "watchlists"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id", "normalized_name", name="uq_watchlists_owner_name"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    owner_id: Mapped[UUID] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE")
+    )
+    name: Mapped[str] = mapped_column(String(60))
+    normalized_name: Mapped[str] = mapped_column(String(180))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class WatchlistItem(Base):
+    __tablename__ = "watchlist_items"
+    __table_args__ = (
+        CheckConstraint("sort_order >= 0 AND sort_order < 50", name="sort_order"),
+        Index("ix_watchlist_items_instrument", "instrument_id"),
+    )
+
+    watchlist_id: Mapped[UUID] = mapped_column(
+        ForeignKey("watchlists.id", ondelete="CASCADE"), primary_key=True
+    )
+    instrument_id: Mapped[UUID] = mapped_column(
+        ForeignKey("instruments.id"), primary_key=True
+    )
+    sort_order: Mapped[int]
+    note: Mapped[str] = mapped_column(String(500), default="")
+
+
 class InstrumentSymbol(Base):
     __tablename__ = "instrument_symbols"
     __table_args__ = (

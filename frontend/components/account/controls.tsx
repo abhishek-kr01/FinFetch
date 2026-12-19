@@ -141,10 +141,16 @@ export function useAction() {
 export function Dialog({
   title,
   trigger,
+  primary = false,
+  disabled = false,
+  triggerLabel,
   children,
 }: {
   title: string;
   trigger: string;
+  primary?: boolean;
+  disabled?: boolean;
+  triggerLabel?: string;
   children: (close: () => void) => ReactNode;
 }) {
   const label = useId();
@@ -163,6 +169,9 @@ export function Dialog({
       <button
         type="button"
         className="control"
+        data-variant={primary ? "primary" : undefined}
+        disabled={disabled}
+        aria-label={triggerLabel}
         aria-haspopup="dialog"
         onClick={() => setOpen(true)}
       >
@@ -174,6 +183,7 @@ export function Dialog({
         className="shell-dialog"
         aria-labelledby={label}
         onClose={() => setOpen(false)}
+        onKeyDown={(event) => event.stopPropagation()}
       >
         <h2 id={label} tabIndex={-1} ref={heading}>
           {title}

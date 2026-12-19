@@ -44,6 +44,42 @@ async function scan(page: Page) {
   expect(results.violations).toEqual([]);
 }
 
+test("watchlist actions distinguish listing venues and Escape restores focus inside Search", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/instruments?*", (route) =>
+    route.fulfill({
+      json: directory([
+        maple,
+        { ...maple, instrument_id: birch.instrument_id, exchange_mic: "XNYS" },
+      ]),
+    }),
+  );
+  await page.goto("/");
+  const trigger = page.getByRole("button", { name: "Search companies in US" });
+  await trigger.click();
+  const search = page.getByRole("dialog", { name: "Search companies" });
+  await search.getByRole("searchbox").fill("Maple");
+  const nasdaq = search.getByRole("button", {
+    name: "Add to watchlist: Synthetic Maple Grid (SYNTH, Nasdaq)",
+  });
+  await expect(nasdaq).toBeVisible();
+  await expect(
+    search.getByRole("button", {
+      name: "Add to watchlist: Synthetic Maple Grid (SYNTH, NYSE)",
+    }),
+  ).toBeVisible();
+  await nasdaq.click();
+  const add = page.getByRole("dialog", { name: "Add to watchlist" });
+  await expect(add.getByRole("link", { name: "Sign in" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(add).toBeHidden();
+  await expect(nasdaq).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(search).toBeHidden();
+  await expect(trigger).toBeFocused();
+});
+
 test("Explore paginates, resets cursors and keeps market and exchange isolated", async ({
   page,
 }) => {

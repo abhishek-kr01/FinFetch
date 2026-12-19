@@ -24,7 +24,11 @@ import { markets, type Market } from "@/lib/market";
 type Panel = "menu" | "search" | "account";
 type OpenSearch = (trigger: HTMLButtonElement) => void;
 const SearchEntry = createContext<OpenSearch | null>(null);
-const researchDestinations: readonly Destination[] = ["home", "explore"];
+const researchDestinations: readonly Destination[] = [
+  "home",
+  "explore",
+  "watchlists",
+];
 
 export function SearchCompaniesButton() {
   const openSearch = useContext(SearchEntry);
@@ -266,7 +270,8 @@ export function AppShell({
         className="shell-dialog"
         data-drawer={panel === "menu" ? "" : undefined}
         aria-labelledby="shell-panel-title"
-        onClose={() => {
+        onClose={(event) => {
+          if (event.target !== event.currentTarget) return;
           const opener = searchOpener.current;
           searchOpener.current = null;
           setPanel(null);

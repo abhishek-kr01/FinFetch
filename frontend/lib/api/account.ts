@@ -100,7 +100,7 @@ export class AccountError extends Error {
   }
 }
 
-async function request<Schema extends z.ZodType>(
+export async function request<Schema extends z.ZodType>(
   path: string,
   schema: Schema,
   status: number,

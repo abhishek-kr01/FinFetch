@@ -15,6 +15,7 @@ from finfetch.identity.routes import router as identity
 from finfetch.identity.security import Passwords
 from finfetch.identity.service import IdentityError
 from finfetch.market.research_routes import router as research
+from finfetch.market.watchlist_routes import router as watchlist
 from finfetch.settings import Settings
 
 
@@ -59,5 +60,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(api)
     app.include_router(identity, prefix="/api/v1")
     app.include_router(research, prefix="/api/v1")
+    app.include_router(watchlist, prefix="/api/v1")
     app.include_router(root_health, include_in_schema=False)
     return app

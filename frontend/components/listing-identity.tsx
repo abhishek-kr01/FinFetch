@@ -14,6 +14,7 @@ import { CatalogUnavailable, readListing } from "@/lib/api/catalog";
 import { exchangeNames, exploreHref, markets, type Market } from "@/lib/market";
 import { rememberListing } from "@/lib/recent-listings";
 import { comparisonHref } from "@/lib/comparison";
+import { AddToWatchlist } from "@/components/watchlist-actions";
 import {
   companyHref,
   sections,
@@ -83,14 +84,17 @@ export function ListingIdentity({
               Synthetic example · FinFetch fixtures
             </p>
             {section === "overview" && (
-              <Link
-                className="control"
-                href={comparisonHref(market, [
-                  { market, instrument_id: row.instrument_id },
-                ])}
-              >
-                Compare
-              </Link>
+              <div className="flex flex-wrap gap-2">
+                <Link
+                  className="control"
+                  href={comparisonHref(market, [
+                    { market, instrument_id: row.instrument_id },
+                  ])}
+                >
+                  Compare
+                </Link>
+                <AddToWatchlist listing={row} />
+              </div>
             )}
           </section>
           <nav aria-label="Company sections" className="flex flex-wrap gap-2">
