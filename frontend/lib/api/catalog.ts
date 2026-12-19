@@ -9,7 +9,7 @@ import {
 
 const demo = { data_mode: z.literal("synthetic"), is_demo: z.literal(true) };
 const listingId = z.uuid();
-const listing = z.object({
+export const listing = z.object({
   ...demo,
   instrument_id: listingId,
   issuer_id: z.uuid(),
@@ -46,7 +46,7 @@ async function catalogRequest<Schema extends z.ZodType>(
   return schema.parse(await response.json());
 }
 
-function matchesMarket(row: Listing, market: Market) {
+export function matchesMarket(row: Listing, market: Market) {
   return (
     row.market === market &&
     row.currency === markets[market].currency &&

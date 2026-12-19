@@ -6,14 +6,18 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import AwareDatetime
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
 
 from finfetch.api.contracts import Problem
 from finfetch.db import Database
+from finfetch.identity.service import IdentityError, fixtures, protect, require_session
 from finfetch.market.contracts import MarketCode
 from finfetch.market.financial_contracts import Adjustment
 from finfetch.market.financial_fixtures import HISTORY_START, LAST_CLOSE, LAST_SESSION
 from finfetch.market.fixtures import LISTINGS
 from finfetch.market.ingestion import database_time
+from finfetch.market.models import SavedScreenRecord
 from finfetch.market.research import MAX_DAYS, Research
 from finfetch.market.research_contracts import (
     CandleSeries,
@@ -34,6 +38,14 @@ from finfetch.market.research_contracts import (
     StatementCadence,
     StatementKind,
     StatementView,
+)
+from finfetch.market.screen import InvalidScreenCursor, run_screen
+from finfetch.market.screen_contracts import (
+    SavedScreen,
+    SaveScreen,
+    ScreenRequest,
+    ScreenResults,
+    ScreenSpec,
 )
 from finfetch.market.sec_pilot import ISSUERS
 from finfetch.market.service import local_catalog_enabled, local_sec_enabled
@@ -115,6 +127,83 @@ def cutoff(research: Research, as_of: datetime | None) -> datetime:
 def check_window(start: date, through: date) -> None:
     if not 0 <= (through - start).days < MAX_DAYS:
         raise HTTPException(422)
+
+
+@router.post("/research/screen")
+async def screen(request: Request, query: ScreenRequest) -> ScreenResults:
+    settings = fixture_settings(request)
+    database = cast(Database, request.app.state.database)
+    try:
+        async with database.sessions.begin() as db:
+            await db.execute(text("SET LOCAL statement_timeout = '1500ms'"))
+            research = Research(db, settings, query.market, await database_time(db))
+            as_of = cutoff(research, query.as_of or LAST_CLOSE[query.market])
+            return await run_screen(
+                research, query, as_of, cast(bytes, request.app.state.rate_key)
+            )
+    except InvalidScreenCursor:
+        raise HTTPException(422) from None
+    except DBAPIError as failure:
+        if getattr(failure.orig, "sqlstate", None) == "57014":
+            raise HTTPException(503) from None
+        raise
+
+
+@router.get("/research/saved-screens")
+async def saved_screens(request: Request) -> list[SavedScreen]:
+    fixture_settings(request)
+    fixtures(request)
+    database = cast(Database, request.app.state.database)
+    async with database.sessions.begin() as db:
+        owner, _ = await require_session(request, db)
+        records = await db.scalars(
+            select(SavedScreenRecord)
+            .where(
+                SavedScreenRecord.owner_id == owner.id,
+                SavedScreenRecord.version == 1,
+            )
+            .order_by(SavedScreenRecord.created_at.desc(), SavedScreenRecord.id)
+            .limit(50)
+        )
+        return [
+            SavedScreen(
+                id=row.id, title=row.title, spec=ScreenSpec.model_validate(row.spec)
+            )
+            for row in records
+        ]
+
+
+@router.post("/research/saved-screens", status_code=201)
+async def save_screen(request: Request, body: SaveScreen) -> SavedScreen:
+    fixture_settings(request)
+    fixtures(request)
+    protect(request)
+    database = cast(Database, request.app.state.database)
+    async with database.sessions.begin() as db:
+        owner, _ = await require_session(request, db, lock=True)
+        own = SavedScreenRecord.owner_id == owner.id
+        if (
+            await db.scalar(
+                select(SavedScreenRecord.id).where(
+                    own, SavedScreenRecord.title == body.title
+                )
+            )
+            is not None
+        ):
+            raise IdentityError(
+                409, "duplicate_screen_title", "A screen with that name already exists."
+            )
+        count = await db.scalar(
+            select(func.count()).select_from(SavedScreenRecord).where(own)
+        )
+        if count is not None and count >= 50:
+            raise IdentityError(409, "screen_limit", "You can save up to 50 screens.")
+        row = SavedScreenRecord(
+            owner_id=owner.id, title=body.title, spec=body.spec.model_dump(mode="json")
+        )
+        db.add(row)
+        await db.flush()
+        return SavedScreen(id=row.id, title=body.title, spec=body.spec)
 
 
 @router.get("/research/capabilities")

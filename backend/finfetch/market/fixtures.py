@@ -44,6 +44,8 @@ LISTINGS: dict[MarketCode, tuple[CatalogListing, ...]] = {
     "IN": (
         listing("Monsoon Textiles", "IN", "XNSE", "SYNTH&M", START),
         listing("Monsoon Textiles", "IN", "XBOM", "SYNTH&M", START),
+        listing("River Systems", "IN", "XNSE", "SYNRIV", START),
+        listing("Lotus Works", "IN", "XBOM", "SYNLOT", START),
     ),
 }
 

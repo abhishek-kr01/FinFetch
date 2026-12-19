@@ -39,6 +39,7 @@ type State = {
 const Context = createContext<State | null>(null);
 const contextKey = ["account", "context"] as const;
 const sessionsKey = ["account", "sessions"] as const;
+const savedScreensKey = ["account", "saved-screens"] as const;
 const changesSession = new Set([
   "/auth/login",
   "/auth/logout",
@@ -75,6 +76,10 @@ function AccountContextProvider({ children }: { children: ReactNode }) {
       queryKey: sessionsKey,
       predicate: ({ queryKey }) => queryKey[2] !== scope,
     });
+    cache.removeQueries({
+      queryKey: savedScreensKey,
+      predicate: ({ queryKey }) => queryKey[2] !== scope,
+    });
   }, [cache, scope]);
 
   useEffect(() => {
@@ -85,6 +90,7 @@ function AccountContextProvider({ children }: { children: ReactNode }) {
       if (event.data !== "session-changed") return;
       await cache.cancelQueries({ queryKey: ["account"] });
       cache.removeQueries({ queryKey: sessionsKey });
+      cache.removeQueries({ queryKey: savedScreensKey });
       await cache.resetQueries({ queryKey: contextKey });
     });
     return () => {
@@ -107,6 +113,7 @@ function AccountContextProvider({ children }: { children: ReactNode }) {
       if (changesSession.has(path) || (path === "/me" && method === "DELETE")) {
         await cache.cancelQueries({ queryKey: ["account"] });
         cache.removeQueries({ queryKey: sessionsKey });
+        cache.removeQueries({ queryKey: savedScreensKey });
         if (
           path === "/auth/logout" ||
           path === "/auth/logout-all" ||

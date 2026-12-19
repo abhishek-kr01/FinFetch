@@ -102,8 +102,8 @@ def test_financial_pipeline_preserves_revisions_basis_calendars_and_rights() -> 
                     for table, count in (
                         (tables.candles, len(batch.candles)),
                         (tables.quotes, 1),
-                        (tables.filings, 2),
-                        (tables.facts, 18),
+                        (tables.filings, len(batch.filings)),
+                        (tables.facts, len(batch.facts)),
                         (tables.actions, len(batch.actions)),
                         (tables.metrics, 1),
                     ):
@@ -143,6 +143,7 @@ def test_financial_pipeline_preserves_revisions_basis_calendars_and_rights() -> 
                             select(tables.facts.c.value)
                             .filter_by(
                                 dataset_id=scope.dataset_id,
+                                issuer_id=batch.filings[0].issuer_id,
                                 period="annual",
                                 concept="revenue",
                             )

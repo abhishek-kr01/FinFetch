@@ -188,7 +188,7 @@ def test_incremental_catalog_and_backfill_deduplicate_us_then_india() -> None:
         async with worker() as (database, settings, adapter):
             cases: tuple[tuple[MarketCode, str, int], ...] = (
                 ("US", "SYNTH", 4),
-                ("IN", "SYNTH&M", 2),
+                ("IN", "SYNTH&M", 4),
             )
             for country, ticker, expected in cases:
                 request = await dataset(database, adapter, country)

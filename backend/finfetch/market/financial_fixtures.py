@@ -33,6 +33,44 @@ def financial_dataset_id(market: MarketCode) -> UUID:
     return uuid5(NAMESPACE_URL, f"finfetch:synthetic:financial:{market}")
 
 
+def annual_screen_examples(
+    market: MarketCode, filing: FilingInput, template: FactInput
+) -> tuple[list[FilingInput], list[FactInput]]:
+    examples = (
+        ((2, "18400000", "-772800", "-2000000"), (3, "0", None, "0"))
+        if market == "US"
+        else ((2, "240000000", "36000000", "45000000"), (3, "90000000", None, None))
+    )
+    filings: list[FilingInput] = []
+    facts: list[FactInput] = []
+    for index, revenue, profit, cash in examples:
+        issuer_id = LISTINGS[market][index].issuer_id
+        accession = f"demo-screen-{index}"
+        filings.append(
+            filing.model_copy(update={"issuer_id": issuer_id, "accession": accession})
+        )
+        for concept, value in (
+            ("revenue", revenue),
+            ("net_income", profit),
+            ("operating_cash_flow", cash),
+        ):
+            if value is not None:
+                facts.append(
+                    template.model_copy(
+                        update={
+                            "issuer_id": issuer_id,
+                            "filing_accession": accession,
+                            "concept": concept,
+                            "value": Decimal(value),
+                            "basis": "ifrs"
+                            if market == "IN" and index == 3
+                            else template.basis,
+                        }
+                    )
+                )
+    return filings, facts
+
+
 def financial_fixture(market: MarketCode) -> FinancialBatch:
     listing = LISTINGS[market][0]
     source = f"finfetch:synthetic:financial:v1:{market}"
@@ -82,6 +120,7 @@ def financial_fixture(market: MarketCode) -> FinancialBatch:
         source_ref=source,
         published_at=original_at,
     )
+    screen_filings, screen_facts = annual_screen_examples(market, original, annual)
     statement_facts = tuple(
         annual.model_copy(
             update={
@@ -215,7 +254,7 @@ def financial_fixture(market: MarketCode) -> FinancialBatch:
             ),
             *history_bars,
         ),
-        filings=(original, amended),
+        filings=(original, amended, *screen_filings),
         facts=(
             annual,
             annual.model_copy(update={"concept": "net_income", "value": "3000000"}),
@@ -244,6 +283,7 @@ def financial_fixture(market: MarketCode) -> FinancialBatch:
             ),
             annual.model_copy(update={"period": "year_to_date", "fiscal_quarter": 4}),
             *statement_facts,
+            *screen_facts,
         ),
         actions=(
             ActionInput(

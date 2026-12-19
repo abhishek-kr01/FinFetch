@@ -17,6 +17,7 @@ from finfetch.identity.models import (
 from finfetch.identity.purge import purge_accounts
 from finfetch.identity.security import digest, now, token
 from finfetch.identity.service import queue_deletion
+from finfetch.market.models import SavedScreenRecord
 from finfetch.settings import Settings
 
 
@@ -58,6 +59,11 @@ def test_purge_respects_tombstones_and_cleans_owned_records() -> None:
                             created_at=due,
                             seen_at=due,
                             expires_at=now(),
+                        ),
+                        SavedScreenRecord(
+                            owner_id=doomed,
+                            title="Synthetic annual screen",
+                            spec={"market": "US"},
                         ),
                     ]
                 )
@@ -117,6 +123,14 @@ def test_purge_respects_tombstones_and_cleans_owned_records() -> None:
             async with db.sessions() as session:
                 assert await session.get(Account, doomed) is None
                 assert await session.get(Account, active) is not None
+                assert (
+                    await session.scalar(
+                        select(func.count())
+                        .select_from(SavedScreenRecord)
+                        .where(SavedScreenRecord.owner_id == doomed)
+                    )
+                    == 0
+                )
                 for model in (Identity, Session, AccountToken):
                     found = await session.scalar(
                         select(func.count())

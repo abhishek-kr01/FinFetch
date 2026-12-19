@@ -1,12 +1,14 @@
 "use client";
 
 import { useRef, useState } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { AppShell } from "@/components/app-shell";
 import { ListingResults } from "@/components/listing-results";
 import { MarketSelector } from "@/components/market-selector";
 import { CatalogUnavailable, readCatalog } from "@/lib/api/catalog";
+import { emptyScreen, screenerHref } from "@/lib/screener";
 import {
   exchangeNames,
   exploreHref,
@@ -79,6 +81,9 @@ export function ExploreDirectory() {
       searchMarket={market}
     >
       <div className="max-w-5xl space-y-4">
+        <Link className="control" href={screenerHref(emptyScreen(market))}>
+          Open Screener
+        </Link>
         <form
           className="space-y-4"
           onSubmit={(event) => {
