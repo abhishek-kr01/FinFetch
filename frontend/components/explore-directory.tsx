@@ -9,6 +9,7 @@ import { ListingResults } from "@/components/listing-results";
 import { MarketSelector } from "@/components/market-selector";
 import { CatalogUnavailable, readCatalog } from "@/lib/api/catalog";
 import { emptyScreen, screenerHref } from "@/lib/screener";
+import { comparisonHref } from "@/lib/comparison";
 import {
   exchangeNames,
   exploreHref,
@@ -81,9 +82,14 @@ export function ExploreDirectory() {
       searchMarket={market}
     >
       <div className="max-w-5xl space-y-4">
-        <Link className="control" href={screenerHref(emptyScreen(market))}>
-          Open Screener
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link className="control" href={screenerHref(emptyScreen(market))}>
+            Open Screener
+          </Link>
+          <Link className="control" href={comparisonHref(market)}>
+            Compare companies
+          </Link>
+        </div>
         <form
           className="space-y-4"
           onSubmit={(event) => {

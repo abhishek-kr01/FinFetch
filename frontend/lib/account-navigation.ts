@@ -1,9 +1,11 @@
 import { readScreen, screenerHref } from "@/lib/screener";
+import { comparisonHref, readComparison } from "@/lib/comparison";
 
 const destinations = new Set([
   "/",
   "/explore",
   "/explore/screener",
+  "/compare",
   "/settings",
   "/watchlists",
   "/library",
@@ -23,6 +25,15 @@ export const accountSteps = [
 export type AccountStep = (typeof accountSteps)[number];
 
 export function accountDestination(value: string | null): string {
+  if (value?.startsWith("/compare?") && value.length < 1600) {
+    const params = new URLSearchParams(value.slice("/compare?".length));
+    const parsed = readComparison(
+      params.get("market"),
+      params.get("listings"),
+      params.get("performance"),
+    );
+    return comparisonHref(parsed.market, parsed.selected, parsed.performance);
+  }
   if (value?.startsWith("/explore/screener?") && value.length < 1600) {
     const params = new URLSearchParams(
       value.slice("/explore/screener?".length),

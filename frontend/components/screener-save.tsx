@@ -8,16 +8,28 @@ import { signInFor } from "@/lib/account-navigation";
 import { errorMessage, readSavedScreens } from "@/lib/api/account";
 import { screenerHref, type ScreenSpec } from "@/lib/screener";
 
-export function ScreenerSave({
+export function ResearchSave<Spec>({
   spec,
   summary,
   apply,
   canSave,
+  kind,
+  href,
+  load,
+  persist,
+  describe,
 }: {
-  spec: ScreenSpec;
+  spec: Spec;
   summary: string;
-  apply: (spec: ScreenSpec) => void;
+  apply: (spec: Spec) => void;
   canSave: boolean;
+  kind: "screen" | "comparison";
+  href: string;
+  load: (
+    signal?: AbortSignal,
+  ) => Promise<{ id: string; title: string; spec: Spec }[]>;
+  persist: (title: string, spec: Spec) => Promise<unknown>;
+  describe: (spec: Spec) => string;
 }) {
   const account = useAccount(true);
   const context = account.data;
@@ -31,9 +43,11 @@ export function ScreenerSave({
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [showSaved, setShowSaved] = useState(false);
+  const heading = `Save ${kind}`;
+  const kindName = kind === "screen" ? "Screen" : "Comparison";
   const list = useQuery({
-    queryKey: ["account", "saved-screens", scope],
-    queryFn: ({ signal }) => readSavedScreens(signal),
+    queryKey: ["account", `saved-${kind}s`, scope],
+    queryFn: ({ signal }) => load(signal),
     enabled: Boolean(scope && context?.account?.verified && open && showSaved),
     gcTime: 0,
   });
@@ -42,7 +56,7 @@ export function ScreenerSave({
     event.preventDefault();
     if (busy.current || !canSave) return;
     if (!title.trim()) {
-      setError("Enter a name for this screen.");
+      setError(`Enter a name for this ${kind}.`);
       return;
     }
     busy.current = true;
@@ -50,11 +64,8 @@ export function ScreenerSave({
     setError("");
     setMessage("");
     try {
-      await account.mutate("/research/saved-screens", {
-        title: title.trim(),
-        spec,
-      });
-      setMessage("Screen saved.");
+      await persist(title.trim(), spec);
+      setMessage(`${kindName} saved.`);
       setTitle("");
       if (showSaved) await list.refetch();
     } catch (failure) {
@@ -78,12 +89,12 @@ export function ScreenerSave({
           dialog.current?.showModal();
         }}
       >
-        Save screen
+        {heading}
       </button>
       <dialog
         ref={dialog}
         className="shell-dialog space-y-4"
-        aria-labelledby="save-screen-heading"
+        aria-labelledby={`save-${kind}-heading`}
         onClose={() => {
           setOpen(false);
           setShowSaved(false);
@@ -92,7 +103,7 @@ export function ScreenerSave({
         }}
       >
         <div className="flex items-center justify-between gap-3">
-          <h2 id="save-screen-heading">Save screen</h2>
+          <h2 id={`save-${kind}-heading`}>{heading}</h2>
           <button
             className="control"
             type="button"
@@ -110,17 +121,13 @@ export function ScreenerSave({
           <>
             <p>
               {context.account
-                ? "Verify your email to save screens."
-                : "Sign in to save screens."}
+                ? `Verify your email to save ${kind}s.`
+                : `Sign in to save ${kind}s.`}
             </p>
             <Link
               className="control"
               data-variant="primary"
-              href={
-                context.account
-                  ? "/account/verify"
-                  : signInFor(screenerHref(spec))
-              }
+              href={context.account ? "/account/verify" : signInFor(href)}
             >
               {context.account ? "Verify email" : "Sign in"}
             </Link>
@@ -133,18 +140,18 @@ export function ScreenerSave({
                 onSubmit={(event) => void save(event)}
               >
                 <label
-                  htmlFor="saved-screen-name"
+                  htmlFor={`saved-${kind}-name`}
                   className="block text-sm font-medium"
                 >
-                  Screen name
+                  {kindName} name
                 </label>
                 <input
-                  id="saved-screen-name"
+                  id={`saved-${kind}-name`}
                   className="field"
                   maxLength={80}
                   required
                   value={title}
-                  aria-describedby={error ? "save-screen-error" : undefined}
+                  aria-describedby={error ? `save-${kind}-error` : undefined}
                   onChange={(event) => {
                     setTitle(event.target.value);
                     setError("");
@@ -152,7 +159,7 @@ export function ScreenerSave({
                 />
                 {error && (
                   <p
-                    id="save-screen-error"
+                    id={`save-${kind}-error`}
                     role="alert"
                     className="text-sm text-[var(--error)]"
                   >
@@ -171,7 +178,7 @@ export function ScreenerSave({
             )}
             {!canSave && (
               <p className="secondary-text text-sm">
-                Load an available screen before saving it.
+                Load an available {kind} before saving it.
               </p>
             )}
             <button
@@ -180,19 +187,19 @@ export function ScreenerSave({
               aria-expanded={showSaved}
               onClick={() => setShowSaved(!showSaved)}
             >
-              Saved screens
+              Saved {kind}s
             </button>
             {showSaved && (
               <div className="space-y-2">
                 {list.isFetching ? (
-                  <p role="status">Loading saved screens…</p>
+                  <p role="status">Loading saved {kind}s…</p>
                 ) : list.isError ? (
                   <button
                     type="button"
                     className="control"
                     onClick={() => void list.refetch()}
                   >
-                    Retry saved screens
+                    Retry saved {kind}s
                   </button>
                 ) : list.data?.length ? (
                   <ul className="space-y-2">
@@ -206,14 +213,14 @@ export function ScreenerSave({
                             dialog.current?.close();
                           }}
                         >
-                          {item.title} · {item.spec.market}
+                          {item.title} · {describe(item.spec)}
                         </button>
                       </li>
                     ))}
                   </ul>
                 ) : (
                   <p className="secondary-text text-sm">
-                    No saved screens yet.
+                    No saved {kind}s yet.
                   </p>
                 )}
               </div>
@@ -225,5 +232,26 @@ export function ScreenerSave({
         </p>
       </dialog>
     </>
+  );
+}
+
+export function ScreenerSave(props: {
+  spec: ScreenSpec;
+  summary: string;
+  apply: (spec: ScreenSpec) => void;
+  canSave: boolean;
+}) {
+  const account = useAccount(true);
+  return (
+    <ResearchSave
+      {...props}
+      kind="screen"
+      href={screenerHref(props.spec)}
+      load={readSavedScreens}
+      persist={(title, spec) =>
+        account.mutate("/research/saved-screens", { title, spec })
+      }
+      describe={(spec) => spec.market}
+    />
   );
 }

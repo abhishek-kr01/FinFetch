@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { savedScreen } from "@/lib/screener";
+import { savedComparison } from "@/lib/comparison";
 
 const theme = z.enum(["system", "light", "dark"]);
 const opaque = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
@@ -72,6 +73,7 @@ const writes = {
   "/me/password": [z.undefined(), 204],
   "/me/welcome": [z.undefined(), 204],
   "/research/saved-screens": [savedScreen, 201],
+  "/research/saved-comparisons": [savedComparison, 201],
 } as const;
 
 export type AccountWrite =
@@ -150,6 +152,15 @@ export function readSavedScreens(signal?: AbortSignal) {
   return request("/research/saved-screens", z.array(savedScreen).max(50), 200, {
     signal,
   });
+}
+
+export function readSavedComparisons(signal?: AbortSignal) {
+  return request(
+    "/research/saved-comparisons",
+    z.array(savedComparison).max(50),
+    200,
+    { signal },
+  );
 }
 
 export function writeAccount<Path extends AccountWrite>(

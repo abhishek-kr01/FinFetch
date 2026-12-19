@@ -17,7 +17,7 @@ from finfetch.identity.models import (
 from finfetch.identity.purge import purge_accounts
 from finfetch.identity.security import digest, now, token
 from finfetch.identity.service import queue_deletion
-from finfetch.market.models import SavedScreenRecord
+from finfetch.market.models import SavedComparisonRecord, SavedScreenRecord
 from finfetch.settings import Settings
 
 
@@ -64,6 +64,11 @@ def test_purge_respects_tombstones_and_cleans_owned_records() -> None:
                             owner_id=doomed,
                             title="Synthetic annual screen",
                             spec={"market": "US"},
+                        ),
+                        SavedComparisonRecord(
+                            owner_id=doomed,
+                            title="Synthetic comparison",
+                            spec={"listings": []},
                         ),
                     ]
                 )
@@ -128,6 +133,14 @@ def test_purge_respects_tombstones_and_cleans_owned_records() -> None:
                         select(func.count())
                         .select_from(SavedScreenRecord)
                         .where(SavedScreenRecord.owner_id == doomed)
+                    )
+                    == 0
+                )
+                assert (
+                    await session.scalar(
+                        select(func.count())
+                        .select_from(SavedComparisonRecord)
+                        .where(SavedComparisonRecord.owner_id == doomed)
                     )
                     == 0
                 )

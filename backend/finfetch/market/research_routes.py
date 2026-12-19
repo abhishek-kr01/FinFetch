@@ -12,12 +12,20 @@ from sqlalchemy.exc import DBAPIError
 from finfetch.api.contracts import Problem
 from finfetch.db import Database
 from finfetch.identity.service import IdentityError, fixtures, protect, require_session
+from finfetch.market.comparison import compare
+from finfetch.market.comparison_contracts import (
+    ComparisonRequest,
+    ComparisonResults,
+    ComparisonSpec,
+    SaveComparison,
+    SavedComparison,
+)
 from finfetch.market.contracts import MarketCode
 from finfetch.market.financial_contracts import Adjustment
 from finfetch.market.financial_fixtures import HISTORY_START, LAST_CLOSE, LAST_SESSION
 from finfetch.market.fixtures import LISTINGS
 from finfetch.market.ingestion import database_time
-from finfetch.market.models import SavedScreenRecord
+from finfetch.market.models import SavedComparisonRecord, SavedScreenRecord
 from finfetch.market.research import MAX_DAYS, Research
 from finfetch.market.research_contracts import (
     CandleSeries,
@@ -147,6 +155,101 @@ async def screen(request: Request, query: ScreenRequest) -> ScreenResults:
         if getattr(failure.orig, "sqlstate", None) == "57014":
             raise HTTPException(503) from None
         raise
+
+
+@router.post("/research/compare")
+async def compare_listings(
+    request: Request, body: ComparisonRequest
+) -> ComparisonResults:
+    settings = fixture_settings(request)
+    database = cast(Database, request.app.state.database)
+    try:
+        async with database.sessions.begin() as db:
+            await db.execute(text("SET LOCAL statement_timeout = '1500ms'"))
+            now = await database_time(db)
+            as_of = cutoff(
+                Research(db, settings, "US", now),
+                body.as_of or max(LAST_CLOSE.values()),
+            )
+            return await compare(db, settings, body, now, as_of)
+    except DBAPIError as failure:
+        if getattr(failure.orig, "sqlstate", None) == "57014":
+            raise HTTPException(503) from None
+        raise
+
+
+@router.get("/research/saved-comparisons")
+async def saved_comparisons(request: Request) -> list[SavedComparison]:
+    fixture_settings(request)
+    fixtures(request)
+    database = cast(Database, request.app.state.database)
+    async with database.sessions.begin() as db:
+        owner, _ = await require_session(request, db)
+        records = await db.scalars(
+            select(SavedComparisonRecord)
+            .where(
+                SavedComparisonRecord.owner_id == owner.id,
+                SavedComparisonRecord.version == 1,
+            )
+            .order_by(SavedComparisonRecord.created_at.desc(), SavedComparisonRecord.id)
+            .limit(50)
+        )
+        return [
+            SavedComparison(
+                id=row.id, title=row.title, spec=ComparisonSpec.model_validate(row.spec)
+            )
+            for row in records
+        ]
+
+
+@router.post("/research/saved-comparisons", status_code=201)
+async def save_comparison(request: Request, body: SaveComparison) -> SavedComparison:
+    settings = fixture_settings(request)
+    fixtures(request)
+    protect(request)
+    database = cast(Database, request.app.state.database)
+    async with database.sessions.begin() as db:
+        owner, _ = await require_session(request, db, lock=True)
+        now = await database_time(db)
+        for selected in body.spec.listings:
+            research = Research(db, settings, selected.market, now)
+            if (
+                await research.listing(
+                    selected.instrument_id,
+                    await research.trading_day(max(LAST_CLOSE.values())),
+                )
+                is None
+            ):
+                raise IdentityError(
+                    422, "listing_unavailable", "A selected listing is unavailable."
+                )
+        own = SavedComparisonRecord.owner_id == owner.id
+        if (
+            await db.scalar(
+                select(SavedComparisonRecord.id).where(
+                    own, SavedComparisonRecord.title == body.title
+                )
+            )
+            is not None
+        ):
+            raise IdentityError(
+                409,
+                "duplicate_comparison_title",
+                "A comparison with that name already exists.",
+            )
+        count = await db.scalar(
+            select(func.count()).select_from(SavedComparisonRecord).where(own)
+        )
+        if count is not None and count >= 50:
+            raise IdentityError(
+                409, "comparison_limit", "You can save up to 50 comparisons."
+            )
+        row = SavedComparisonRecord(
+            owner_id=owner.id, title=body.title, spec=body.spec.model_dump(mode="json")
+        )
+        db.add(row)
+        await db.flush()
+        return SavedComparison(id=row.id, title=body.title, spec=body.spec)
 
 
 @router.get("/research/saved-screens")

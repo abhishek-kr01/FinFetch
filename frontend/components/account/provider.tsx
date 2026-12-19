@@ -40,6 +40,7 @@ const Context = createContext<State | null>(null);
 const contextKey = ["account", "context"] as const;
 const sessionsKey = ["account", "sessions"] as const;
 const savedScreensKey = ["account", "saved-screens"] as const;
+const savedComparisonsKey = ["account", "saved-comparisons"] as const;
 const changesSession = new Set([
   "/auth/login",
   "/auth/logout",
@@ -80,6 +81,10 @@ function AccountContextProvider({ children }: { children: ReactNode }) {
       queryKey: savedScreensKey,
       predicate: ({ queryKey }) => queryKey[2] !== scope,
     });
+    cache.removeQueries({
+      queryKey: savedComparisonsKey,
+      predicate: ({ queryKey }) => queryKey[2] !== scope,
+    });
   }, [cache, scope]);
 
   useEffect(() => {
@@ -91,6 +96,7 @@ function AccountContextProvider({ children }: { children: ReactNode }) {
       await cache.cancelQueries({ queryKey: ["account"] });
       cache.removeQueries({ queryKey: sessionsKey });
       cache.removeQueries({ queryKey: savedScreensKey });
+      cache.removeQueries({ queryKey: savedComparisonsKey });
       await cache.resetQueries({ queryKey: contextKey });
     });
     return () => {
@@ -114,6 +120,7 @@ function AccountContextProvider({ children }: { children: ReactNode }) {
         await cache.cancelQueries({ queryKey: ["account"] });
         cache.removeQueries({ queryKey: sessionsKey });
         cache.removeQueries({ queryKey: savedScreensKey });
+        cache.removeQueries({ queryKey: savedComparisonsKey });
         if (
           path === "/auth/logout" ||
           path === "/auth/logout-all" ||

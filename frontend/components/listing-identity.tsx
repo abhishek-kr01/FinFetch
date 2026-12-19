@@ -13,6 +13,7 @@ import {
 import { CatalogUnavailable, readListing } from "@/lib/api/catalog";
 import { exchangeNames, exploreHref, markets, type Market } from "@/lib/market";
 import { rememberListing } from "@/lib/recent-listings";
+import { comparisonHref } from "@/lib/comparison";
 import {
   companyHref,
   sections,
@@ -81,6 +82,16 @@ export function ListingIdentity({
             <p className="secondary-text text-sm">
               Synthetic example · FinFetch fixtures
             </p>
+            {section === "overview" && (
+              <Link
+                className="control"
+                href={comparisonHref(market, [
+                  { market, instrument_id: row.instrument_id },
+                ])}
+              >
+                Compare
+              </Link>
+            )}
           </section>
           <nav aria-label="Company sections" className="flex flex-wrap gap-2">
             {sections.map((item) => (

@@ -209,6 +209,28 @@ def financial_fixture(market: MarketCode) -> FinancialBatch:
                     ),
                 )
             )
+    # Five common invented sessions for a second listing in each market.
+    peer = LISTINGS[market][2]
+    peer_days = tuple(
+        day.model_copy(update={"exchange_mic": peer.exchange_mic})
+        for day in history_days
+        if peer.exchange_mic != listing.exchange_mic
+        and date(2024, 6, 17) <= day.trading_date <= date(2024, 6, 21)
+    )
+    peer_bars = tuple(
+        bar.model_copy(
+            update={
+                "instrument_id": peer.instrument_id,
+                "open": bar.open + 10 + (bar.trading_date.day - 17),
+                "high": bar.high + 10 + (bar.trading_date.day - 17),
+                "low": bar.low + 10 + (bar.trading_date.day - 17),
+                "close": bar.close + 10 + (bar.trading_date.day - 17),
+            }
+        )
+        for bar in history_bars
+        if bar.adjustment == "split_adjusted"
+        and date(2024, 6, 17) <= bar.trading_date <= date(2024, 6, 21)
+    )
     return FinancialBatch(
         market=market,
         sessions=(
@@ -219,6 +241,7 @@ def financial_fixture(market: MarketCode) -> FinancialBatch:
                 closes_at=first_close,
             ),
             *history_days,
+            *peer_days,
             middle,
             CalendarDay(
                 exchange_mic=listing.exchange_mic,
@@ -253,6 +276,7 @@ def financial_fixture(market: MarketCode) -> FinancialBatch:
                 }
             ),
             *history_bars,
+            *peer_bars,
         ),
         filings=(original, amended, *screen_filings),
         facts=(
