@@ -288,3 +288,70 @@ class ProviderBudget(Base):
     day_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     day_used: Mapped[int]
     blocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class NewsItem(Base):
+    __tablename__ = "news"
+    __table_args__ = (
+        UniqueConstraint("dataset_id", "canonical_url", name="uq_news_source_url"),
+        UniqueConstraint("dataset_id", "source_article_id", name="uq_news_source_id"),
+        ForeignKeyConstraint(
+            ["dataset_id", "rights_version", "storage_operation"],
+            [
+                "dataset_rights.dataset_id",
+                "dataset_rights.version",
+                "dataset_rights.operation",
+            ],
+        ),
+        CheckConstraint("storage_operation = 'store'", name="storage_operation"),
+        Index(
+            "ix_news_publication", "dataset_id", "published_date", "published_at", "id"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    dataset_id: Mapped[UUID]
+    rights_version: Mapped[int]
+    storage_operation: Mapped[str] = mapped_column(String(20), default="store")
+    source_article_id: Mapped[str | None] = mapped_column(String(500))
+    canonical_url: Mapped[str] = mapped_column(String(1000))
+    headline: Mapped[str] = mapped_column(String(500))
+    publisher: Mapped[str] = mapped_column(String(100))
+    category: Mapped[str] = mapped_column(String(40))
+    sector: Mapped[str | None] = mapped_column(String(40))
+    published_date: Mapped[date]
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class NewsInstrument(Base):
+    __tablename__ = "news_instruments"
+    news_id: Mapped[UUID] = mapped_column(
+        ForeignKey("news.id", ondelete="CASCADE"), primary_key=True
+    )
+    instrument_id: Mapped[UUID] = mapped_column(
+        ForeignKey("instruments.id"), primary_key=True
+    )
+    association_basis: Mapped[str] = mapped_column(String(40))
+
+
+class NewsBookmark(Base):
+    __tablename__ = "news_bookmarks"
+    owner_id: Mapped[UUID] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    news_id: Mapped[UUID] = mapped_column(
+        ForeignKey("news.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class NewsSourceState(Base):
+    __tablename__ = "news_source_states"
+    dataset_id: Mapped[UUID] = mapped_column(
+        ForeignKey("datasets.id"), primary_key=True
+    )
+    last_success_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    invalid_items: Mapped[int] = mapped_column(server_default="0")

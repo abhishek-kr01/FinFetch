@@ -50,9 +50,9 @@ for (const width of [1440, 768, 390, 320]) {
       await expect(
         nav.getByRole("link", { name: "Home Current" }),
       ).toHaveAttribute("aria-current", "page");
-      await expect(nav.getByRole("link")).toHaveCount(2);
+      await expect(nav.getByRole("link")).toHaveCount(3);
       await expect(nav.getByRole("link", { name: "Explore" })).toBeVisible();
-      await expect(nav.getByText("News")).toBeVisible();
+      await expect(nav.getByRole("link", { name: "News" })).toBeVisible();
       await expect(nav.getByText("Watchlists")).toHaveCount(0);
       await expect(page.getByRole("radio", { name: "System" })).toBeChecked();
       if (width < 1024) {

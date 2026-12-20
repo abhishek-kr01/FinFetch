@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     auth_fixtures: bool = False
     research_fixtures: bool = False
     sec_fundamentals_pilot: bool = False
+    news_pilot: bool = False
 
     @property
     def database(self) -> URL:

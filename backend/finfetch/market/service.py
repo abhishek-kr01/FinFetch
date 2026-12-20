@@ -39,6 +39,23 @@ def local_catalog_enabled(settings: Settings) -> bool:
 SEC_FEED = "sec_edgar"
 SEC_CAPABILITY = "sec_fundamentals"
 SEC_OPERATIONS = (Operation.FETCH, Operation.STORE, Operation.PRIVATE_DISPLAY)
+NEWS_FEEDS = {"fed_press": "US", "rbi_press": "IN"}
+NEWS_OPERATIONS = (
+    Operation.FETCH,
+    Operation.STORE,
+    Operation.CACHE,
+    Operation.PUBLIC_DISPLAY,
+    Operation.PRIVATE_DISPLAY,
+)
+
+
+def local_news_enabled(settings: Settings) -> bool:
+    return (
+        settings.news_pilot
+        and local_catalog_enabled(settings)
+        and settings.database.host in ("localhost", "127.0.0.1", "::1")
+        and not settings.database.query
+    )
 
 
 def local_sec_enabled(settings: Settings) -> bool:
@@ -67,6 +84,14 @@ async def require_catalog_right(
             Operation.PRIVATE_DISPLAY,
             Operation.CACHE,
             Operation.DERIVE,
+        )
+    elif capability == "news":
+        enabled = (
+            feed_scope in NEWS_FEEDS
+            and NEWS_FEEDS[feed_scope] == scope.market
+            and scope.exchange_mic is None
+            and local_news_enabled(settings)
+            and operation in NEWS_OPERATIONS
         )
     else:
         enabled = (

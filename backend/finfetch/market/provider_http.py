@@ -39,6 +39,12 @@ def retry_after_delay(value: str, now: datetime) -> timedelta | None:
 
 
 async def read_json(client: httpx.AsyncClient, path: str) -> bytes:
+    return await read_payload(client, path, ("application/json",), MAX_JSON_BYTES)
+
+
+async def read_payload(
+    client: httpx.AsyncClient, path: str, content_types: tuple[str, ...], max_bytes: int
+) -> bytes:
     # Callers own the client, host and fixed endpoint paths. Never follow redirects.
     if not path.startswith("/") or path.startswith("//"):
         raise ProviderError("unapproved_endpoint")
@@ -70,12 +76,12 @@ async def read_json(client: httpx.AsyncClient, path: str) -> bytes:
                 .split(";", 1)[0]
                 .strip()
                 .lower()
-                != "application/json"
+                not in content_types
             ):
                 raise ProviderError("invalid_response")
             payload = bytearray()
             async for chunk in response.aiter_bytes():
-                if len(payload) + len(chunk) > MAX_JSON_BYTES:
+                if len(payload) + len(chunk) > max_bytes:
                     raise ProviderError("response_too_large")
                 payload.extend(chunk)
             return bytes(payload)

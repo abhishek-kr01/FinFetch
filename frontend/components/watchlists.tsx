@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AppShell } from "@/components/app-shell";
@@ -166,6 +167,12 @@ function WatchlistWorkspace() {
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+                  <Link
+                    className="control"
+                    href={`/news?view=watchlist&watchlist=${current.id}`}
+                  >
+                    Watchlist news
+                  </Link>
                   <ComparisonPicker
                     key={current.id}
                     selected={items}

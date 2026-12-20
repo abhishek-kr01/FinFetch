@@ -94,6 +94,12 @@ export function ListingIdentity({
                   Compare
                 </Link>
                 <AddToWatchlist listing={row} />
+                <Link
+                  className="control"
+                  href={`/news?market=${market}&company=${row.instrument_id}`}
+                >
+                  Company news
+                </Link>
               </div>
             )}
           </section>

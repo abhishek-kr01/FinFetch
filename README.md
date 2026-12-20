@@ -97,6 +97,24 @@ uv run --locked uvicorn finfetch.main:create_app --factory --host 127.0.0.1 --po
 
 Read `http://127.0.0.1:8100/api/v1/research/sec/issuers/1045810/fundamentals` directly. The other approved CIKs are `789019`, `320193`, `80424` and `18230`. Each command queues at most one filing job per CIK per UTC day. If the worker reports `retry` or `deferred`, rerun the same command after the backoff. Run the commands sequentially. Recheck the same approved snapshot on another UTC day before the 24-hour verification window expires. Review any amendment, conflict or new filing before adding it to the allowlist. The original fiscal period always stays visible. The 30-day pilot grant never auto-renews. Keep this database isolated and retire it at the end of review under the owner's database disposal process. [Pilot evidence and release gates](docs/PROJECT_STATUS.md#pre-m4a-sec-edgar-fundamentals-pilot)
 
+### Local news feeds
+
+With the synthetic catalog already seeded and `FINFETCH_RESEARCH_FIXTURES=true`, run from `backend/`:
+
+```text
+uv run --locked python -m finfetch.market.news_worker fixture --market US
+uv run --locked python -m finfetch.market.news_worker fixture --market IN
+```
+
+For the separate first-party headline pilot use a disposable loopback PostgreSQL database, local/test app settings, and `FINFETCH_NEWS_PILOT=true`. Apply migrations, then qualify and refresh US before India:
+
+```text
+uv run --locked python -m finfetch.market.news_worker refresh --market US
+uv run --locked python -m finfetch.market.news_worker refresh --market IN
+```
+
+Each source uses a 30-minute job key, at most 48 requests per day, the existing retry/backoff policy, and an expiring 30-day permission grant with seven-day retention. The command never automatically renews rights, and the News refresh button rereads stored eligible data. Schedule the worker separately only within an approved environment. No external feed is enabled by default. [Source qualification and limits](docs/PROJECT_STATUS.md#m5a-news-planning-and-stitch-handoff)
+
 ## Verification
 
 From `backend/`, run:

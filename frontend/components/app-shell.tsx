@@ -28,6 +28,7 @@ const researchDestinations: readonly Destination[] = [
   "home",
   "explore",
   "watchlists",
+  "news",
 ];
 
 export function SearchCompaniesButton() {
