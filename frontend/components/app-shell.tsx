@@ -18,6 +18,7 @@ import { ThemeOptions } from "@/components/theme-options";
 import { useAccount } from "@/components/account/provider";
 import { Feedback, useAction } from "@/components/account/controls";
 import { CompanySearch } from "@/components/company-search";
+import { NotificationEntry } from "@/components/alert-controls";
 import { signInFor } from "@/lib/account-navigation";
 import { markets, type Market } from "@/lib/market";
 
@@ -186,14 +187,17 @@ export function AppShell({
         </button>
 
         {visibleAccount ? (
-          <button
-            type="button"
-            className="control hidden sm:inline-flex lg:hidden"
-            aria-haspopup="dialog"
-            onClick={() => setPanel("account")}
-          >
-            Account
-          </button>
+          <div className="col-start-2 row-start-1 flex items-center justify-end gap-2 sm:col-start-3 lg:col-start-2">
+            {signedInUser?.verified && <NotificationEntry />}
+            <button
+              type="button"
+              className="control hidden sm:inline-flex lg:hidden"
+              aria-haspopup="dialog"
+              onClick={() => setPanel("account")}
+            >
+              Account
+            </button>
+          </div>
         ) : (
           <Link
             className="control col-start-2 row-start-1 sm:col-start-3 lg:col-start-2"

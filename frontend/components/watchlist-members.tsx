@@ -10,6 +10,7 @@ import {
   useAction,
 } from "@/components/account/controls";
 import { WatchlistConfirm } from "@/components/watchlist-actions";
+import { AlertEntry } from "@/components/alert-controls";
 import type { Listing } from "@/lib/api/catalog";
 import { readMemberResearch, type WatchlistMember } from "@/lib/api/watchlists";
 import { companyHref, dateText } from "@/lib/company-research";
@@ -244,6 +245,7 @@ export function WatchlistMembers({
                           actionLabel="Remove company"
                           confirm={() => remove(item.instrument_id)}
                         />
+                        {listing && <AlertEntry listing={listing} />}
                       </>
                     )}
                   </div>

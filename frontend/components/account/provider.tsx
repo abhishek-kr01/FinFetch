@@ -43,6 +43,7 @@ const savedScreensKey = ["account", "saved-screens"] as const;
 const savedComparisonsKey = ["account", "saved-comparisons"] as const;
 const watchlistsKey = ["account", "watchlists"] as const;
 const newsKey = ["account", "news"] as const;
+const alertsKey = ["account", "alerts"] as const;
 const changesSession = new Set([
   "/auth/login",
   "/auth/logout",
@@ -95,6 +96,10 @@ function AccountContextProvider({ children }: { children: ReactNode }) {
       queryKey: newsKey,
       predicate: ({ queryKey }) => queryKey[2] !== (scope ?? "guest"),
     });
+    cache.removeQueries({
+      queryKey: alertsKey,
+      predicate: ({ queryKey }) => queryKey[2] !== scope,
+    });
   }, [cache, scope]);
 
   useEffect(() => {
@@ -109,6 +114,7 @@ function AccountContextProvider({ children }: { children: ReactNode }) {
       cache.removeQueries({ queryKey: savedComparisonsKey });
       cache.removeQueries({ queryKey: watchlistsKey });
       cache.removeQueries({ queryKey: newsKey });
+      cache.removeQueries({ queryKey: alertsKey });
       await cache.resetQueries({ queryKey: contextKey });
     });
     return () => {
@@ -135,6 +141,7 @@ function AccountContextProvider({ children }: { children: ReactNode }) {
         cache.removeQueries({ queryKey: savedComparisonsKey });
         cache.removeQueries({ queryKey: watchlistsKey });
         cache.removeQueries({ queryKey: newsKey });
+        cache.removeQueries({ queryKey: alertsKey });
         if (
           path === "/auth/logout" ||
           path === "/auth/logout-all" ||

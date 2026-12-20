@@ -15,6 +15,7 @@ import { exchangeNames, exploreHref, markets, type Market } from "@/lib/market";
 import { rememberListing } from "@/lib/recent-listings";
 import { comparisonHref } from "@/lib/comparison";
 import { AddToWatchlist } from "@/components/watchlist-actions";
+import { AlertEntry } from "@/components/alert-controls";
 import {
   companyHref,
   sections,
@@ -94,6 +95,7 @@ export function ListingIdentity({
                   Compare
                 </Link>
                 <AddToWatchlist listing={row} />
+                <AlertEntry listing={row} />
                 <Link
                   className="control"
                   href={`/news?market=${market}&company=${row.instrument_id}`}

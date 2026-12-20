@@ -8,6 +8,8 @@ const destinations = new Set([
   "/compare",
   "/settings",
   "/watchlists",
+  "/watchlists?view=alerts",
+  "/notifications",
   "/library",
   "/ai",
 ]);

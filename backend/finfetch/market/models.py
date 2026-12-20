@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
@@ -7,6 +8,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -435,3 +437,79 @@ class ScheduledEvent(Base):
     original_url: Mapped[str | None] = mapped_column(String(1000))
     retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revalidated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Alert(Base):
+    __tablename__ = "alerts"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id",
+            "instrument_id",
+            "kind",
+            "direction",
+            "threshold",
+            name="uq_alerts_owner_condition",
+        ),
+        CheckConstraint(
+            "market IN ('US', 'IN') AND currency IN ('USD', 'INR')",
+            name="market_currency",
+        ),
+        CheckConstraint(
+            "kind IN ('price', 'movement') AND direction IN ('above', 'below')",
+            name="rule",
+        ),
+        CheckConstraint("threshold > 0 AND version > 0", name="threshold_version"),
+        Index("ix_alerts_enabled_instrument", "enabled", "instrument_id"),
+        Index("ix_alerts_owner", "owner_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    owner_id: Mapped[UUID] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE")
+    )
+    instrument_id: Mapped[UUID] = mapped_column(ForeignKey("instruments.id"))
+    market: Mapped[str] = mapped_column(String(2))
+    currency: Mapped[str] = mapped_column(String(3))
+    kind: Mapped[str] = mapped_column(String(16))
+    direction: Mapped[str] = mapped_column(String(8))
+    threshold: Mapped[Decimal] = mapped_column(Numeric(28, 8))
+    enabled: Mapped[bool] = mapped_column(default=True)
+    version: Mapped[int] = mapped_column(default=1)
+    activated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_observation_id: Mapped[UUID | None] = mapped_column(ForeignKey("quotes.id"))
+    last_evaluated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class AlertNotification(Base):
+    __tablename__ = "notifications"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "event_key", name="uq_notifications_owner_event"),
+        CheckConstraint(
+            "kind IN ('price', 'movement') AND direction IN ('above', 'below')",
+            name="rule",
+        ),
+        CheckConstraint("threshold > 0", name="threshold"),
+        Index("ix_notifications_owner_created", "owner_id", "created_at", "id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    owner_id: Mapped[UUID] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE")
+    )
+    alert_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("alerts.id", ondelete="SET NULL")
+    )
+    instrument_id: Mapped[UUID] = mapped_column(ForeignKey("instruments.id"))
+    observation_id: Mapped[UUID] = mapped_column(ForeignKey("quotes.id"))
+    event_key: Mapped[str] = mapped_column(String(140))
+    market: Mapped[str] = mapped_column(String(2))
+    currency: Mapped[str] = mapped_column(String(3))
+    kind: Mapped[str] = mapped_column(String(16))
+    direction: Mapped[str] = mapped_column(String(8))
+    threshold: Mapped[Decimal] = mapped_column(Numeric(28, 8))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -136,6 +136,26 @@ uv run --locked python -m finfetch.market.disclosure_worker events --market IN
 
 The filing metadata allowlist is restricted to the five existing SEC pilot issuers. Each source runs at most once per UTC-day job key, within its shared provider budget. Original links are available only under eligible metadata rights. The event pilot revalidates two specifically reviewed central-bank meeting windows, with as-announced dates, no inferred time, and a review hold if the original calendar changes. No report files are fetched or stored. Permissions expire after 30 days; retained metadata is limited to seven days since revalidation. The API routes are `/api/v1/reports?market=US` and `/api/v1/events?market=IN`. No source is enabled by default. [M5B status](docs/PROJECT_STATUS.md#m5b-reports-and-events-implementation)
 
+### Local alert simulation
+
+Apply the latest migration and seed the synthetic catalog using the earlier commands on a disposable loopback PostgreSQL database. Set `FINFETCH_AUTH_FIXTURES=true`, `FINFETCH_RESEARCH_FIXTURES=true` and `FINFETCH_ALERT_FIXTURES=true` in the local/test backend environment. From `backend/`:
+
+```text
+uv run --locked python -m finfetch.market.alert_worker seed --market US
+uv run --locked python -m finfetch.market.alert_worker seed --market IN
+```
+
+Sign in using a verified fixture account, then open Watchlists → Alerts. Create a price alert using Synthetic Maple Grid (NASDAQ) crossing above USD 45, or a separate percentage movement rule. Advance the invented EOD sequence explicitly:
+
+```text
+uv run --locked python -m finfetch.market.alert_worker step --market US --step 1
+uv run --locked python -m finfetch.market.alert_worker step --market US --step 2
+```
+
+Step 1 establishes a baseline and step 2 crosses the example threshold. Steps 3–6 exercise continued movement, re-arming and repeated crossings. For India, use the matching `--market IN` sequence and a threshold appropriate to INR. Each step accepts one simulated completed session into an independent synthetic dataset and drains bounded durable evaluation jobs. Repeating a step creates no duplicate jobs or notices. The six session dates are intentionally historical scenario dates and remain explicitly synthetic. To retry pending evaluation jobs use `alert_worker drain --market US`; the queue is shared across markets. Source grants expire after 30 days, with seven-day observation retention and independently checked catalog rights. Use a new disposable fixture database if a fresh simulation is needed.
+
+The inbox is accessible through the signed-in Notifications control. Live equity price monitoring, issuer-event reminders and external email delivery remain gated. [M5C status](docs/PROJECT_STATUS.md#m5c-basic-alerts-and-notifications-implementation)
+
 ## Verification
 
 From `backend/`, run:

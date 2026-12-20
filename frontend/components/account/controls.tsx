@@ -182,7 +182,9 @@ export function Dialog({
         ref={ref}
         className="shell-dialog"
         aria-labelledby={label}
-        onClose={() => setOpen(false)}
+        onClose={(event) => {
+          if (event.target === event.currentTarget) setOpen(false);
+        }}
         onKeyDown={(event) => event.stopPropagation()}
       >
         <h2 id={label} tabIndex={-1} ref={heading}>

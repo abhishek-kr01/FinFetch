@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AppShell } from "@/components/app-shell";
+import { AlertsWorkspace, WatchlistSections } from "@/components/alerts";
 import { PageState } from "@/components/page-state";
 import { Feedback, useAction } from "@/components/account/controls";
 import { ComparisonPicker } from "@/components/comparison-picker";
@@ -28,19 +29,24 @@ import {
   updateWatchlistMember,
 } from "@/lib/api/watchlists";
 
-export function Watchlists() {
+export function Watchlists({ showAlerts = false }: { showAlerts?: boolean }) {
   const account = useAccount(true);
   if (!account.data?.account?.verified)
     return (
       <AppShell
         title="Access denied"
         restricted="Watchlists"
-        destination="/watchlists"
+        destination={showAlerts ? "/watchlists?view=alerts" : "/watchlists"}
       />
     );
   return (
     <AppShell title="Watchlists" current="watchlists" destination="/watchlists">
-      <WatchlistWorkspace key={account.data.session_scope ?? "guest"} />
+      <WatchlistSections current={showAlerts ? "alerts" : "lists"} />
+      {showAlerts ? (
+        <AlertsWorkspace key={account.data.session_scope ?? "guest"} />
+      ) : (
+        <WatchlistWorkspace key={account.data.session_scope ?? "guest"} />
+      )}
     </AppShell>
   );
 }
