@@ -47,6 +47,20 @@ NEWS_OPERATIONS = (
     Operation.PUBLIC_DISPLAY,
     Operation.PRIVATE_DISPLAY,
 )
+DISCLOSURE_FEEDS = {
+    ("reports", "sec_reports"): "US",
+    ("events", "fed_calendar"): "US",
+    ("events", "rbi_calendar"): "IN",
+}
+
+
+def local_disclosures_enabled(settings: Settings) -> bool:
+    return (
+        settings.disclosures_pilot
+        and local_catalog_enabled(settings)
+        and settings.database.host in ("localhost", "127.0.0.1", "::1")
+        and not settings.database.query
+    )
 
 
 def local_news_enabled(settings: Settings) -> bool:
@@ -91,6 +105,13 @@ async def require_catalog_right(
             and NEWS_FEEDS[feed_scope] == scope.market
             and scope.exchange_mic is None
             and local_news_enabled(settings)
+            and operation in NEWS_OPERATIONS
+        )
+    elif capability in ("reports", "events"):
+        enabled = (
+            DISCLOSURE_FEEDS.get((capability, feed_scope)) == scope.market
+            and scope.exchange_mic is None
+            and local_disclosures_enabled(settings)
             and operation in NEWS_OPERATIONS
         )
     else:

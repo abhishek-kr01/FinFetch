@@ -29,11 +29,20 @@ class NewsSource:
     origin: str
     path: str
     evidence: str
+    capability: str = CAPABILITY
+    feed_override: str | None = None
+    provider_override: str | None = None
+    job_kind: str = KIND
+    refresh_minutes: int = 30
+    freshness_hours: int = 2
 
     @property
     def scope(self) -> CatalogScope:
         return CatalogScope(
-            uuid5(NAMESPACE_URL, f"finfetch:news:{self.key}:{self.market}"), self.market
+            uuid5(
+                NAMESPACE_URL, f"finfetch:{self.capability}:{self.key}:{self.market}"
+            ),
+            self.market,
         )
 
     @property
@@ -42,7 +51,15 @@ class NewsSource:
 
     @property
     def provider(self) -> str:
-        return SyntheticCatalog.key if self.synthetic else self.key
+        return (
+            SyntheticCatalog.key
+            if self.synthetic
+            else (self.provider_override or self.key)
+        )
+
+    @property
+    def feed_scope(self) -> str:
+        return self.feed_override or self.key
 
 
 FED = NewsSource(

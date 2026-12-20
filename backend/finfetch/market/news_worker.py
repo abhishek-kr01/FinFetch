@@ -2,7 +2,8 @@
 
 import argparse
 import asyncio
-from datetime import timedelta
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta
 from typing import cast
 
 import httpx
@@ -34,11 +35,11 @@ from finfetch.market.models import (
 )
 from finfetch.market.news_sources import (
     CAPABILITY,
-    KIND,
     LIVE,
     MAX_BYTES,
     Headline,
     NewsSource,
+    ParsedFeed,
     fixture_source,
     parse_feed,
     synthetic_headlines,
@@ -47,6 +48,7 @@ from finfetch.market.provider_http import ProviderError, read_payload
 from finfetch.market.service import (
     CatalogUnavailable,
     local_catalog_enabled,
+    local_disclosures_enabled,
     local_news_enabled,
     require_catalog_right,
 )
@@ -61,6 +63,8 @@ def enabled(settings: Settings, source: NewsSource) -> bool:
         (settings.research_fixtures and local_catalog_enabled(settings))
         if source.synthetic
         else local_news_enabled(settings)
+        if source.capability == CAPABILITY
+        else local_disclosures_enabled(settings)
     )
 
 
@@ -82,7 +86,7 @@ async def bootstrap(db: AsyncSession, settings: Settings, source: NewsSource) ->
         .values(
             key=source.provider,
             name=source.publisher,
-            plan="local fixture" if source.synthetic else "first-party free RSS",
+            plan="local fixture" if source.synthetic else "first-party free metadata",
             enabled=True,
         )
         .on_conflict_do_nothing()
@@ -92,10 +96,12 @@ async def bootstrap(db: AsyncSession, settings: Settings, source: NewsSource) ->
         .values(
             id=source.scope.dataset_id,
             provider_key=source.provider,
-            key=f"news-{source.market.lower()}",
-            capability=CAPABILITY,
+            key=f"news-{source.market.lower()}"
+            if source.capability == CAPABILITY
+            else f"{source.capability}-{source.key}-{source.market.lower()}",
+            capability=source.capability,
             market_code=source.market,
-            feed_scope=source.key,
+            feed_scope=source.feed_scope,
             enabled=True,
         )
         .on_conflict_do_nothing()
@@ -118,8 +124,10 @@ async def bootstrap(db: AsyncSession, settings: Settings, source: NewsSource) ->
                     "operation": op.value,
                     "decision": "allowed",
                     "evidence_ref": source.evidence,
-                    "terms_version": "m5a-headline-metadata-v1",
-                    "reviewer": "FinFetch M5A bounded local pilot",
+                    "terms_version": "m5a-headline-metadata-v1"
+                    if source.capability == CAPABILITY
+                    else "m5b-disclosure-metadata-v1",
+                    "reviewer": "FinFetch bounded local pilot",
                     "reviewed_at": now,
                     "expires_at": now + timedelta(days=30),
                     "retention_seconds": RETENTION
@@ -150,8 +158,8 @@ async def grants(
             settings,
             source.scope,
             operation,
-            capability=CAPABILITY,
-            feed_scope=source.key,
+            capability=source.capability,
+            feed_scope=source.feed_scope,
             lock=lock,
         )
         for operation in operations
@@ -256,6 +264,12 @@ async def store_headlines(
 async def enqueue(db: AsyncSession, settings: Settings, source: NewsSource) -> bool:
     if source not in LIVE:
         raise CatalogUnavailable
+    return await enqueue_source(db, settings, source)
+
+
+async def enqueue_source(
+    db: AsyncSession, settings: Settings, source: NewsSource
+) -> bool:
     await bootstrap(db, settings, source)
     await db.scalar(
         select(Dataset.id)
@@ -269,21 +283,25 @@ async def enqueue(db: AsyncSession, settings: Settings, source: NewsSource) -> b
     if await db.scalar(
         select(Job.job_key)
         .where(
-            Job.kind == KIND,
+            Job.kind == source.job_kind,
             Job.payload["dataset_id"].as_string() == str(source.scope.dataset_id),
             Job.state.in_(("pending", "running")),
         )
         .limit(1)
     ):
         return False
-    bucket = now.replace(minute=(now.minute // 30) * 30, second=0, microsecond=0)
-    key = f"{KIND}:{source.scope.dataset_id}:{bucket.isoformat()}"
+    bucket = (
+        now.replace(hour=0, minute=0, second=0, microsecond=0)
+        if source.refresh_minutes == 1440
+        else now.replace(minute=(now.minute // 30) * 30, second=0, microsecond=0)
+    )
+    key = f"{source.job_kind}:{source.scope.dataset_id}:{bucket.isoformat()}"
     return (
         await db.scalar(
             insert(Job)
             .values(
                 job_key=key,
-                kind=KIND,
+                kind=source.job_kind,
                 payload={
                     "provider_key": source.provider,
                     "dataset_id": str(source.scope.dataset_id),
@@ -304,17 +322,48 @@ async def run_one(
     source: NewsSource,
     client: httpx.AsyncClient,
 ) -> Outcome:
+    if source not in LIVE:
+        raise CatalogUnavailable
+
+    async def fetch(now: datetime) -> ParsedFeed:
+        raw = await read_payload(
+            client,
+            source.path,
+            ("text/xml", "application/xml", "application/rss+xml"),
+            MAX_BYTES,
+        )
+        return parse_feed(raw, source, now)
+
+    async def persist(db: AsyncSession, batch: ParsedFeed, version: int) -> None:
+        await store_headlines(
+            db, settings, source, batch.items, version, batch.invalid_items
+        )
+
+    return await run_source(database, settings, source, client, fetch, persist, LIMITS)
+
+
+async def run_source[T](
+    database: Database,
+    settings: Settings,
+    source: NewsSource,
+    client: httpx.AsyncClient,
+    fetch: Callable[[datetime], Awaitable[T]],
+    persist: Callable[[AsyncSession, T, int], Awaitable[None]],
+    limits: RequestLimits,
+) -> Outcome:
     if (
-        source not in LIVE
-        or not enabled(settings, source)
+        not enabled(settings, source)
         or str(client.base_url).rstrip("/") != source.origin
     ):
         raise CatalogUnavailable
-    lease = await claim(database, source.provider, kind=KIND)
+    kind = source.job_kind
+    lease = await claim(
+        database, source.provider, kind=kind, dataset_id=source.scope.dataset_id
+    )
     if lease is None:
         return "idle"
     async with database.sessions.begin() as db:
-        job = await owned_job(db, lease, kind=KIND)
+        job = await owned_job(db, lease, kind=kind)
         if job is None:
             return "lease_lost"
         if job.payload.get("dataset_id") != str(source.scope.dataset_id):
@@ -323,7 +372,7 @@ async def run_one(
         if (
             job.payload_version != 1
             or job.attempts >= MAX_ATTEMPTS
-            or not job.job_key.startswith(f"{KIND}:{source.scope.dataset_id}:")
+            or not job.job_key.startswith(f"{kind}:{source.scope.dataset_id}:")
         ):
             release(job, "failed", "invalid_news_job")
             return "failed"
@@ -342,7 +391,7 @@ async def run_one(
             return "failed"
         now = await database_time(db)
         blocked = await reserve_request(
-            db, source.provider, LIMITS, now, backfill=False
+            db, source.provider, limits, now, backfill=False
         )
         if blocked:
             job.run_at = blocked
@@ -350,24 +399,16 @@ async def run_one(
             return "deferred"
         job.attempts += 1
     try:
-        raw = await read_payload(
-            client,
-            source.path,
-            ("text/xml", "application/xml", "application/rss+xml"),
-            MAX_BYTES,
-        )
-        batch = parse_feed(raw, source, now)
+        batch = await fetch(now)
     except ProviderError as exc:
-        return await record_failure(database, lease, source.provider, exc, kind=KIND)
+        return await record_failure(database, lease, source.provider, exc, kind=kind)
     async with database.sessions.begin() as db:
-        job = await owned_job(db, lease, kind=KIND)
+        job = await owned_job(db, lease, kind=kind)
         if job is None:
             return "lease_lost"
         try:
             async with db.begin_nested():
-                await store_headlines(
-                    db, settings, source, batch.items, version, batch.invalid_items
-                )
+                await persist(db, batch, version)
         except CatalogUnavailable:
             release(job, "failed", "rights_unavailable")
             return "failed"

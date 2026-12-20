@@ -7,6 +7,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useState } from "react";
+import { NewsSections } from "@/components/news-sections";
 import { AppShell } from "@/components/app-shell";
 import { MarketSelector } from "@/components/market-selector";
 import { PageState } from "@/components/page-state";
@@ -188,6 +189,12 @@ function NewsWorkspace({
 
   return (
     <div className="max-w-5xl min-w-0 space-y-4">
+      <NewsSections
+        current="news"
+        market={market}
+        company={company}
+        watchlist={view === "watchlist" ? listId : ""}
+      />
       <p className="secondary-text text-sm">
         Financial news from first-party sources and labeled synthetic examples.
       </p>

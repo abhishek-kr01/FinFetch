@@ -115,6 +115,27 @@ uv run --locked python -m finfetch.market.news_worker refresh --market IN
 
 Each source uses a 30-minute job key, at most 48 requests per day, the existing retry/backoff policy, and an expiring 30-day permission grant with seven-day retention. The command never automatically renews rights, and the News refresh button rereads stored eligible data. Schedule the worker separately only within an approved environment. No external feed is enabled by default. [Source qualification and limits](docs/PROJECT_STATUS.md#m5a-news-planning-and-stitch-handoff)
 
+### Local reports and events
+
+With the synthetic catalog already seeded and `FINFETCH_RESEARCH_FIXTURES=true`, apply the latest migration and run from `backend/`:
+
+```text
+uv run --locked python -m finfetch.market.disclosure_worker fixture --market US
+uv run --locked python -m finfetch.market.disclosure_worker fixture --market IN
+```
+
+The News destination includes Reports and Events. The fixture commands provide clearly labeled examples in both markets and preserve filing dates and event revisions.
+
+For the separately authorized metadata pilot, use a disposable loopback PostgreSQL database with local/test settings and `FINFETCH_DISCLOSURES_PILOT=true`. Configure the existing authorized SEC contact in the process environment or ignored V2 environment file.
+
+```text
+uv run --locked python -m finfetch.market.disclosure_worker reports --market US --cik 320193
+uv run --locked python -m finfetch.market.disclosure_worker events --market US
+uv run --locked python -m finfetch.market.disclosure_worker events --market IN
+```
+
+The filing metadata allowlist is restricted to the five existing SEC pilot issuers. Each source runs at most once per UTC-day job key, within its shared provider budget. Original links are available only under eligible metadata rights. The event pilot revalidates two specifically reviewed central-bank meeting windows, with as-announced dates, no inferred time, and a review hold if the original calendar changes. No report files are fetched or stored. Permissions expire after 30 days; retained metadata is limited to seven days since revalidation. The API routes are `/api/v1/reports?market=US` and `/api/v1/events?market=IN`. No source is enabled by default. [M5B status](docs/PROJECT_STATUS.md#m5b-reports-and-events-implementation)
+
 ## Verification
 
 From `backend/`, run:

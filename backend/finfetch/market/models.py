@@ -355,3 +355,83 @@ class NewsSourceState(Base):
     )
     last_success_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     invalid_items: Mapped[int] = mapped_column(server_default="0")
+
+
+class ReportMetadata(Base):
+    __tablename__ = "report_metadata"
+    __table_args__ = (
+        UniqueConstraint("dataset_id", "source_id", name="uq_report_metadata_source"),
+        UniqueConstraint("dataset_id", "original_url", name="uq_report_metadata_url"),
+        ForeignKeyConstraint(
+            ["dataset_id", "rights_version", "storage_operation"],
+            [
+                "dataset_rights.dataset_id",
+                "dataset_rights.version",
+                "dataset_rights.operation",
+            ],
+        ),
+        CheckConstraint("storage_operation = 'store'", name="storage_operation"),
+        CheckConstraint(
+            "period_end IS NULL OR period_end <= filing_date", name="chronology"
+        ),
+        Index("ix_report_metadata_date", "dataset_id", "filing_date", "id"),
+    )
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    dataset_id: Mapped[UUID]
+    rights_version: Mapped[int]
+    storage_operation: Mapped[str] = mapped_column(String(20), default="store")
+    source_id: Mapped[str] = mapped_column(String(80))
+    issuer_id: Mapped[UUID] = mapped_column(ForeignKey("issuers.id"))
+    title: Mapped[str] = mapped_column(String(240))
+    form: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(32))
+    period_end: Mapped[date | None]
+    filing_date: Mapped[date]
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    original_url: Mapped[str | None] = mapped_column(String(1000))
+    amended: Mapped[bool]
+    retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revalidated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ScheduledEvent(Base):
+    __tablename__ = "scheduled_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "dataset_id", "source_id", "revision", name="uq_scheduled_event_revision"
+        ),
+        ForeignKeyConstraint(
+            ["dataset_id", "rights_version", "storage_operation"],
+            [
+                "dataset_rights.dataset_id",
+                "dataset_rights.version",
+                "dataset_rights.operation",
+            ],
+        ),
+        CheckConstraint("storage_operation = 'store'", name="storage_operation"),
+        CheckConstraint("revision > 0 AND ends_on >= starts_on", name="event_dates"),
+        CheckConstraint(
+            "status IN ('confirmed', 'tentative', 'changed', 'cancelled')",
+            name="status",
+        ),
+        Index("ix_scheduled_event_date", "dataset_id", "starts_on", "id"),
+    )
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    dataset_id: Mapped[UUID]
+    rights_version: Mapped[int]
+    storage_operation: Mapped[str] = mapped_column(String(20), default="store")
+    source_id: Mapped[str] = mapped_column(String(80))
+    revision: Mapped[int]
+    issuer_id: Mapped[UUID | None] = mapped_column(ForeignKey("issuers.id"))
+    instrument_id: Mapped[UUID | None] = mapped_column(ForeignKey("instruments.id"))
+    title: Mapped[str] = mapped_column(String(240))
+    kind: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16))
+    starts_on: Mapped[date]
+    ends_on: Mapped[date]
+    starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    zone: Mapped[str] = mapped_column(String(40))
+    publication_date: Mapped[date | None]
+    original_url: Mapped[str | None] = mapped_column(String(1000))
+    retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revalidated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

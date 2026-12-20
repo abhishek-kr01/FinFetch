@@ -20,7 +20,7 @@ from finfetch.market.models import (
     NewsSourceState,
     WatchlistItem,
 )
-from finfetch.market.news_sources import KIND, LIVE, SECTORS, NewsSource, fixture_source
+from finfetch.market.news_sources import LIVE, SECTORS, NewsSource, fixture_source
 from finfetch.market.news_worker import enabled, grants
 from finfetch.market.research import Research
 from finfetch.market.research_contracts import InstrumentView
@@ -113,13 +113,15 @@ async def source_status(
         status.last_success_at = state.last_success_at
         status.invalid_items = state.invalid_items
         status.status = (
-            "fresh" if now - state.last_success_at <= timedelta(hours=2) else "stale"
+            "fresh"
+            if now - state.last_success_at <= timedelta(hours=source.freshness_hours)
+            else "stale"
         )
     if not source.synthetic:
         job = await db.scalar(
             select(Job)
             .where(
-                Job.kind == KIND,
+                Job.kind == source.job_kind,
                 Job.payload["dataset_id"].as_string() == str(source.scope.dataset_id),
             )
             .order_by(Job.job_key.desc())

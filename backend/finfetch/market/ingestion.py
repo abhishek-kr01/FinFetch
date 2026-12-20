@@ -111,6 +111,7 @@ async def claim(
     *,
     kind: str = KIND,
     job_key: str | None = None,
+    dataset_id: UUID | None = None,
 ) -> Lease | None:
     async with database.sessions.begin() as db:
         now = await database_time(db)
@@ -119,6 +120,10 @@ async def claim(
         )
         if job_key is not None:
             query = query.where(Job.job_key == job_key)
+        if dataset_id is not None:
+            query = query.where(
+                Job.payload["dataset_id"].as_string() == str(dataset_id)
+            )
         job = await db.scalar(
             query.where(
                 or_(

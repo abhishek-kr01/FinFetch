@@ -1,3 +1,4 @@
+import { Disclosures } from "@/components/disclosures";
 import { News } from "@/components/news";
 import { readMarket } from "@/lib/market";
 import { z } from "zod";
@@ -13,6 +14,17 @@ export default async function NewsPage({
   );
   const company = z.uuid().safeParse(params.company);
   const watchlist = z.uuid().safeParse(params.watchlist);
+  if (params.section === "reports" || params.section === "events")
+    return (
+      <Disclosures
+        section={params.section}
+        initialMarket={market}
+        initialCompany={company.data ?? ""}
+        initialWatchlist={
+          params.view === "watchlist" ? (watchlist.data ?? "") : ""
+        }
+      />
+    );
   return (
     <News
       initialMarket={market}
