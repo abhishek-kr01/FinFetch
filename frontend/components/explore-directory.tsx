@@ -89,6 +89,12 @@ export function ExploreDirectory() {
           <Link className="control" href={comparisonHref(market)}>
             Compare companies
           </Link>
+          <Link
+            className="control"
+            href={`/explore/calculators?market=${market}`}
+          >
+            Calculators
+          </Link>
         </div>
         <form
           className="space-y-4"

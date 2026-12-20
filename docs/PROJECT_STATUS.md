@@ -1,8 +1,8 @@
 # FinFetch V2 project status
 
-**Updated 19 December 2026**
+**Updated 20 December 2026**
 
-M0A, M0B, M1A–M1D, M2 and M3 are closed for local development. The owner accepted the bounded SEC fundamentals pilot, M4A Screener, M4B comparison and M4C Watchlists on `dev`. The research UI uses labeled US and Indian fixtures. Public data activation, security and production gates remain open.
+M0A, M0B, M1A–M1D, M2, M3 and M4 are accepted for local development. GitHub `dev` contains the accepted research tools through M4C at `5f58de2` before the authorized M4D publication. M5A News planning is authorized and awaits approved designs before UI implementation. Public data activation, security and production gates remain open.
 
 ## Source of truth
 
@@ -28,8 +28,8 @@ M0A, M0B, M1A–M1D, M2 and M3 are closed for local development. The owner accep
 | M2 · Data engine | M2A–M2D approved and committed locally. | [Local handoff and remaining launch gaps](#m2-closure-and-source-qualification). Real-data activation remains gated. |
 | M3 · Core research | Closed locally on `dev` with synthetic US and India coverage. | [M3 closure review](#m3-closure-review) · [Correction results](#m3-closure-corrections) · [data-readiness review](#m3-data-readiness-review). |
 | Pre-M4A · SEC EDGAR fundamentals pilot | Owner-approved and committed locally as `c6851ec`. | [Pilot scope, live evidence, India path and release gates](#pre-m4a-sec-edgar-fundamentals-pilot). |
-| M4 · Research tools | M4A accepted at `e029abf`. M4B accepted at `b02c55f`. M4C accepted. | [M4A verification](#m4a-screener-implementation) · [M4B verification](#m4b-company-comparison-implementation) · [M4C implementation](#m4c-watchlists-implementation). M4D implementation awaits design approval. |
-| M5 · News, events and alerts | Pending | Authorized feeds/events, watchlist and notification contracts. |
+| M4 · Research tools | M4A–M4D accepted for local development. | [M4 closure review](#m4-closure-review) · [M4D verification](#m4d-calculators-implementation). |
+| M5 · News, events and alerts | M5A planning authorized | Source qualification, owned watchlist feeds and bookmark contracts. |
 | M6 · AI | Pending | Validated free Gemini capabilities, permissions and privacy. |
 | M7 · Library and admin | Pending | Owned research, file lifecycle and operations contracts. |
 | M8 · Release | Pending | Accepted M0–M7 and explicit approval to deploy and publish. |
@@ -64,7 +64,7 @@ The three documents were copied from the Desktop originals with matching SHA-256
 | Engineering after approval | Apply V1 maintenance fixes if needed, and verify ownership, supported dependencies and secure configuration. The V2 tree retires the affected runtime files and tracked bytecode. | Required for any maintained public V1 instance. Preserved V1 history still contains the disclosed credentials. |
 | Engineering and project owner | Confirm an SEC rollout universe, mapped concepts, production access and permitted uses. Obtain operation-specific rights for a free US equity feed first, then India. Approve any narrower public launch or public demo separately. | Five US issuer probes passed for submissions and USD Assets. Selected facts for NVIDIA, Microsoft and Apple matched their filings. [Public equity prices remain unavailable for both markets](#current-data-capability-matrix). |
 | Engineering (M1C, M1D and M6) and project owner | Verify transactional delivery and Google OAuth. Confirm the free model quota, rights for approved public documents, private-file policy and a permitted grounding option. | Private AI document processing and native web grounding remain disabled. Real mail and OAuth remain release gates. |
-| Project owner | Separately authorize remote Git activity, free staging and live credential use. | Hosted CI and provider verification await approval and account setup. |
+| Project owner | Separately authorize future remote Git changes, free staging and live credential use. | The authorized first `dev` push triggered hosted CI. Staging and provider verification still require approval and account setup. |
 
 ## M0B findings and verification
 
@@ -785,7 +785,49 @@ Retain the approved M4A–M4D order. Start with a small, labeled multi-listing f
 
 **Publication preflight.** GitHub's public `main` was at the reviewed V1 baseline `cf3ffdea948e3e98711050abc902060e07a9fdfd`, an ancestor of `dev`, with no remote `dev` at preflight. The repository had no installed GitHub Apps, webhooks, Pages site, deployments or environments. The outgoing `V2 foundation` workflow runs tests and scans with read-only permissions and fixture services. V1 credential findings are in ancestry already reachable from public `main`. The owner-controlled rotation, JWT/session disposition, V1 hosting confirmation and history remediation remain open and continue to gate V1 reuse, preservation tagging and release. [Repository](https://github.com/abhishek-kr01/FinFetch) · [Workflow](../.github/workflows/ci.yml) · [Open actions and blockers](#open-actions-and-blockers)
 
+**GitHub publication and hosted CI.** The local M4C commit is `5f58de2`. Redacted Gitleaks scanned the full 16-commit outgoing V2 range and reported zero leaks. Published `dev` with a normal push and verified that GitHub `dev` matches the local SHA, `main` remains at `cf3ffde`, and GitHub had zero deployments for `dev` after the push. Local `dev` tracks `origin/dev`. The read-only `V2 foundation` job for `5f58de2` passed on GitHub in 3m 1s, including the PostgreSQL migration and backend suite, frontend build and checks, Chromium, dependency audits, and workspace and outgoing history secret scans. The publication evidence and M4D plan are local status updates made after the push. [Published commit](https://github.com/abhishek-kr01/FinFetch/commit/5f58de2e11d42603ac163ce1bc1de1c38f1d034f) · [Passing hosted workflow](https://github.com/abhishek-kr01/FinFetch/actions/runs/50515730766)
+
 **Release gates.** Verified real equity prices and display, storage, calculation and AI permissions remain open, along with V1 security and preservation actions, live mail and OAuth, hosted infrastructure, and Gemini privacy and grounding restrictions. [Open actions and blockers](#open-actions-and-blockers)
+
+## M4D Calculators planning and Stitch handoff
+
+**Design handoff.** The owner approved one responsive Calculators workspace reached from Explore alongside Screener and Compare. The approved Stitch pass covered desktop and phone Light and Dark, tablet reflow, and a state sheet for blank inputs, valid results, validation, calculating, retry, loss and recalculation. [PRD CAL-01/02](FinFetch_V2_PRD.md#essential-financial-calculators) · [M4 roadmap](FinFetch_V2_Implementation_Roadmap.md#research-tools) · [Stitch project](https://stitch.google.com/projects/9844957081966446609)
+
+| Tool | Recommended first implementation |
+| --- | --- |
+| Compound interest | Principal, nominal annual rate, term, annual or monthly compounding. Report ending balance and interest earned. State constant rate, frequency and no contributions, taxes or fees. |
+| CAGR | Starting and ending values and years. Report annualized growth for the interval. Zero ending value yields a 100% annualized loss when the starting value and term are positive. Identify which inputs must be in the same currency. |
+| SIP | Monthly contribution, nominal annual return and term in whole months. Divide annual rate by 12 and assume month-end deposits. Report contributed amount, projected balance and gain or loss. Include a direct zero-rate case. |
+| Basic investment return | Initial cost, ending value, optional cash income and fees. Define ending value before the separately entered income and fees. Report net gain or loss and simple percentage return for the whole holding period. Income can include dividends. |
+
+**Implementation sequence after approval.** First build explicit, bounded `Decimal` inputs and pure calculation functions for `POST /api/v1/calculators/{kind}`. Reuse shared decimal conventions and compatible arithmetic while preserving the stricter requirements of market-price calculations. Return typed decimal strings, units, assumptions and formula version. Keep the tools stateless with no database, provider, market quote, personal-input logging or persistence. Then implement the approved UI with explicit USD/INR amounts, market-based initial currency, no FX conversion, one visible form and one result panel, and clear labels for hypothetical projections. Keep XIRR gated on a validated dated-cash-flow contract and no/multiple-root handling. Advanced valuation and scenario tools remain deferred.
+
+**Acceptance.** Verify independent reference cases, including 1,000 at 5% for two annual periods yielding 1,102.50, CAGR of 10% from 100 to 121 in two years, and twelve end-of-month deposits of 100 at 6% nominal yielding 1,233.56. Cover zero and negative scenarios, zero denominators, nonfinite and out-of-range inputs, decimal serialization, USD and INR formatting, projection assumptions and API errors. Check keyboard order, focus, results announcements, validation and retry, no page overflow, both palettes and System behavior. Run the applicable regression, advisory and secret checks. No production or data-source gate changes are part of M4D planning.
+
+## M4D Calculators implementation
+
+**19 December 2026 · `dev` from `5f58de2`.** Reviewed the five approved HTML exports for desktop Light/Dark, phone Light/Dark and the State Sheet. Implemented a single Explore workspace and four tabbed forms using the shared shell, controls, semantic tokens and result layout. Denomination defaults to the active Explore market, can switch between USD and INR, and is carried through to the result. Amounts are user-entered, and the currency selector applies denomination without conversion. The results distinguish gains and losses, display assumptions and show when edits require recalculation. Invalid fields receive focus and a local error. A failed calculation preserves the form for retry. [Stitch references](https://stitch.google.com/projects/9844957081966446609) · [Calculator workspace](../frontend/components/calculators.tsx)
+
+**API and financial behavior.** Four versioned calculation routes use bounded decimal-string inputs, explicit USD or INR and a versioned response with units and assumptions. The backend computes with 42 significant digits and half-even rounding. The UI formats the resulting decimal strings to two places and applies the selected currency's grouping. Compound interest assumes a constant nominal rate with annual or monthly compounding. CAGR covers positive starting value and zero or positive ending value without additional cash flows. SIP uses month-end deposits and annual nominal rate divided by 12. Investment return accounts for optional cash income and fees separately from ending value. The feature is stateless with no new migration, dependency, market-data entitlement or user-input logging. XIRR and advanced models remain deferred. [Formula implementation](../backend/finfetch/calculators.py) · [API routes](../backend/finfetch/api/calculator_routes.py)
+
+**Local verification.** Ruff lint and formatting, strict mypy, PostgreSQL 17 migration through `0010_watchlists` and Alembic schema drift checks passed. All 129 pytest cases passed, including 25 new calculator cases covering the reference figures, zero and negative returns, amount/duration boundaries, invalid decimal inputs, explicit units, unavailable XIRR and error redaction. The existing TestClient deprecation warning remains. Next.js production build, strict TypeScript, ESLint, Prettier, eight Vitest tests and all 46 Chromium tests passed. The end-to-end journey exercised all four modes through the real API, Explore navigation, USD/INR selection, invalid-field focus, keyboard tabs, stale results and a simulated recoverable service error. Six configurations at 320, 390, 768 and 1440 px passed tagged axe and page-overflow checks. Reviewed desktop Light and phone Dark captures against the exports. Physical-device and live screen-reader verification remain pending. npm audit and strict pip-audit found zero advisories. Redacted Gitleaks found zero leaks in 176 publishable files. Whitespace and artifact checks passed, and the disposable services were stopped. Hosted CI evidence remains scoped to published M4C. [Backend tests](../backend/tests/test_calculators.py) · [Browser tests](../frontend/tests/e2e/calculators.spec.ts)
+
+**Owner acceptance.** The owner accepted M4D implementation and evidence, authorized its commit and `dev` push, and requested M5A planning. V1 security disposition, market-data rights, staging and live integration blockers remain in the existing register. [Open actions and blockers](#open-actions-and-blockers)
+
+## M4 closure review
+
+**20 December 2026.** The following required M4 criteria are satisfied in the verified local scope. No code change or new dependency was needed for closure. M4D's 129 pytest, eight Vitest and 46 Chromium passes cover the current combined implementation, including the approved earlier research tools.
+
+| Area | Closure evidence and remaining restrictions |
+| --- | --- |
+| Screener | Allowlisted filters, bounds, SQL-backed deterministic sort/paging, supported annual metrics and owner-scoped saved screens are verified. Unsupported filters and exports stay gated. [M4A](#m4a-screener-implementation) |
+| Comparison | Two to five canonical listings, comparable periods, units, currency and source context, rights-checked derived performance, and private saved comparisons are verified. Coverage and incomparable data limitations remain explicit. [M4B](#m4b-company-comparison-implementation) |
+| Watchlists | Verified-account CRUD, unique membership, ordering, optional private notes, permission revocation, CSRF, owner isolation and cascade purge are tested. Mobile add/remove and keyboard behavior were verified locally. News association is planned for M5A, events and AI for their respective phases. [M4C](#m4c-watchlists-implementation) |
+| Calculators | Four approved deterministic tools work with user-entered USD/INR amounts, explicit period and rate assumptions, bounded inputs, precise results, and validation/retry. XIRR is conditional on validation and remains gated. [M4D](#m4d-calculators-implementation) |
+
+**Readiness and release boundaries.** M4 meets the development exit criteria using authorized local fixtures and user-entered calculation inputs. Real US/Indian equity prices, broader catalog and issuer coverage, public data display/storage/derivation and AI permissions remain unresolved. M5A may use synthetic fixtures and qualified first-party news only, with independent rights and source checks. The SEC pilot remains separately bounded. V1 credential rotation/JWT session disposition, history and preservation, live mail/OAuth, hosted infrastructure and AI/privacy restrictions remain open. Physical-device and screen-reader checks remain release work. [Open actions and blockers](#open-actions-and-blockers)
+
+**Commit preflight.** Remote `dev` matched `5f58de2` and remote `main` matched `cf3ffde`. The only active workflow is the reviewed read-only V2 foundation workflow. GitHub returned zero repository webhooks and deployments. Redacted workspace scan found zero leaks in 176 publishable files, with no prohibited artifacts. The staged diff will be scanned before the authorized commit.
 
 ## Phase update format
 
