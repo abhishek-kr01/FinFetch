@@ -7,6 +7,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -63,7 +64,31 @@ class Message(Base):
     research_context: Mapped[dict[str, Any] | None] = mapped_column(
         JSONB(none_as_null=True)
     )
+    attachment_refs: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB(none_as_null=True)
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Attachment(Base):
+    """Private, transactional storage for the isolated local fixture capability."""
+
+    __tablename__ = "ai_attachments"
+    __table_args__ = (
+        Index("ix_ai_attachments_conversation", "conversation_id"),
+        Index("ix_ai_attachments_expiry", "expires_at"),
+        CheckConstraint("size_bytes > 0 AND size_bytes <= 3145728", name="size"),
+    )
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    conversation_id: Mapped[UUID] = mapped_column(
+        ForeignKey("ai_conversations.id", ondelete="CASCADE")
+    )
+    filename: Mapped[str] = mapped_column(String(120))
+    format: Mapped[str] = mapped_column(String(4))
+    size_bytes: Mapped[int]
+    details: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    content: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 ACTIVE_STATES = ("queued", "running")

@@ -192,6 +192,20 @@ The command respects the current storage grant and leaves existing denials, revo
 
 Application tool calls use a deterministic local Gemini-format transport. The separate native calculator roundtrip can be tested with `python -m finfetch.ai.provider --financial-tools` after the owner confirms the Free/unbilled tier and quotas and authorizes that fixed synthetic probe. It reserves two requests and up to 16,384 input tokens in a rolling 24-hour window shared with the M6A probe, with no automatic retry. Keep the probe disabled until then. No user, watchlist or source dataset content is sent by either probe.
 
+### Local synthetic file attachments (M6C)
+
+Apply the latest migration to a disposable loopback PostgreSQL database. Along with the M6A fixture settings, set `FINFETCH_ATTACHMENT_FIXTURES=true` to exercise chat-scoped uploads of synthetic, non-sensitive PDF, CSV, XLSX, PNG/JPG, TXT and DOCX files. Use only invented samples. Attachment capability defaults to false and is unavailable outside the isolated loopback fixture configuration. Files are parsed in short-lived processes. The local test storage uses private, transactionally scoped PostgreSQL bytes and metadata. Images are re-encoded without original metadata. No hosted object storage or provider file API is configured.
+
+The composer supports three files, up to 3 MiB each, 100 MiB per account, and 20 selected PDF pages per message. Use Details to select pages or a spreadsheet sheet and a range of up to 400 cells. Local outcomes contain deterministic numeric totals or explicitly labeled text previews. PDF and image visual interpretation and arbitrary document question answering require approved live inference. Attachments are scoped to the current conversation and the user explicitly selects Send.
+
+Unused files expire after 24 hours. Sending or regenerating extends retention to seven days after accepted use. Deleting a file removes its bytes and selected-scope metadata and withholds affected responses. In the local database, deleting a conversation or purging the account cascades to owned files. Run the bounded local cleanup command periodically for expired files, or use it manually during fixture verification:
+
+```text
+uv run --locked python -m finfetch.ai.attachments
+```
+
+The separate `uv run --locked python -m finfetch.ai.provider --multimodal` probe is restricted to a generated blank PDF, red image and two synthetic numeric cells. It shares the existing verified-free project reservation gate and reserves one request and 8,192 input tokens. Keep it disabled until the owner authorizes the probe. No uploads, user questions or private data reach that path. Keep public upload and private document processing disabled until storage, malware controls, privacy requirements and project permissions are verified.
+
 ## Verification
 
 From `backend/`, run:
@@ -215,6 +229,8 @@ npm run build
 npx --no-install playwright install chromium
 npm run test:e2e
 ```
+
+For the additional attachment browser journey, set `FINFETCH_ATTACHMENT_FIXTURES=true` in the isolated test environment and run `npx --no-install playwright test tests/e2e/attachments.spec.ts`. Run the default regression first with attachments disabled.
 
 Playwright starts the production frontend on 3100 and backend on 8100. Build with the test backend origin first because Next.js sets rewrites at build time. Install browser system libraries where needed. Run `npm --prefix frontend audit --audit-level=high`, `uv run --project backend --locked pip-audit --strict` and `python .github/scripts/scan_workspace.py` from the repository root for the dependency and redacted source checks. CI uses its own disposable PostgreSQL database and scans V2 commit history. See [PROJECT_STATUS.md](docs/PROJECT_STATUS.md) for verification results and release blockers.
 

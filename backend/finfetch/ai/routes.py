@@ -1,8 +1,10 @@
 import asyncio
+import base64
 import json
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from typing import Annotated, cast
+from urllib.parse import unquote
 from uuid import UUID
 
 from anyio import CancelScope
@@ -11,7 +13,8 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
-from finfetch.ai import intents, research_tools, service, tool_loop
+from finfetch.ai import attachments, intents, research_tools, service, tool_loop
+from finfetch.ai.attachment_contracts import MAX_FILE, Details, FileView, Selection
 from finfetch.ai.contracts import (
     Ask,
     ConversationView,
@@ -22,7 +25,7 @@ from finfetch.ai.contracts import (
     Status,
     fixture_context,
 )
-from finfetch.ai.models import ACTIVE_STATES, Run
+from finfetch.ai.models import ACTIVE_STATES, Message, Run
 from finfetch.ai.provider import FixtureProvider
 from finfetch.ai.research_context import ContextLabel, ResearchContext
 from finfetch.identity.models import Account
@@ -32,7 +35,9 @@ from finfetch.identity.service import (
     config,
     database,
     fixtures,
+    protect,
     require_session,
+    throttle,
 )
 from finfetch.market.contracts import MarketCode
 from finfetch.market.watchlist_routes import Owner
@@ -50,13 +55,97 @@ def require_fixture(request: Request) -> None:
 async def status(request: Request, owner: Owner) -> Status:
     db, account = owner
     await service.expire(db, account, now())
+    await attachments.purge_expired(db, account, now())
     enabled = config(request).ai_fixtures
     return Status(
         mode="fixture" if enabled else "off",
         contexts=[fixture_context("US"), fixture_context("IN")] if enabled else [],
         active_run=await service.active(db, config(request), account, now()),
         research_tools=enabled and config(request).research_fixtures,
+        attachments=attachments.enabled(config(request)),
     )
+
+
+@router.post("/files", status_code=201)
+async def upload_file(request: Request) -> FileView:
+    fixtures(request)
+    protect(request)
+    attachments.require_enabled(config(request))
+    if (
+        request.headers.get("x-finfetch-synthetic") != "true"
+        or request.headers.get("content-type") != "application/octet-stream"
+    ):
+        raise IdentityError(
+            422, "synthetic_required", "Choose a non-sensitive synthetic fixture file."
+        )
+    try:
+        conversation = UUID(request.headers.get("x-finfetch-conversation", ""))
+    except ValueError:
+        raise service.missing() from None
+    name, kind = attachments.filename_and_format(
+        unquote(request.headers.get("x-finfetch-filename", ""))
+    )
+    async with database(request).sessions.begin() as db:
+        account, _ = await require_session(request, db)
+        owner = account.id
+        await service.owned(db, owner, conversation)
+    await throttle(request, "attachment_upload", str(owner), maximum=12)
+    if attachments.upload_slots.locked():
+        raise IdentityError(
+            429, "attachment_busy", "File checking is busy. Try again shortly.", 5
+        )
+    async with attachments.upload_slots:
+        data = bytearray()
+        try:
+            async with asyncio.timeout(5):
+                async for chunk in request.stream():
+                    if len(data) + len(chunk) > MAX_FILE:
+                        raise IdentityError(
+                            413, "file_limit", "Choose a file up to 3 MiB."
+                        )
+                    data.extend(chunk)
+        except TimeoutError:
+            raise IdentityError(
+                408, "upload_timeout", "Upload timed out. Try a smaller file."
+            ) from None
+        raw = bytes(data)
+        parsed = await attachments.parse(raw, kind)
+        if "media" in parsed:
+            raw = base64.b64decode(parsed["media"], validate=True)
+        details = Details.model_validate(parsed["details"])
+        if kind in ("csv", "xlsx") and not details.sheets:
+            raise IdentityError(
+                422, "invalid_file", "Spreadsheet has no selectable cells."
+            )
+        async with database(request).sessions.begin() as db:
+            account, _ = await require_session(request, db, lock=True)
+            if account.id != owner:
+                raise service.missing()
+            await service.owned(db, owner, conversation)
+            await attachments.purge_expired(db, owner, now())
+            return await attachments.store(
+                db, owner, conversation, name, kind, raw, details, now()
+            )
+
+
+@router.get("/files/{file_id}")
+async def read_file(request: Request, owner: Owner, file_id: UUID) -> FileView:
+    attachments.require_enabled(config(request))
+    db, account = owner
+    row = await attachments.owned(db, account, file_id)
+    if row is None or row.expires_at <= now():
+        raise service.missing()
+    return attachments.view(row)
+
+
+@router.delete("/files/{file_id}", status_code=204)
+async def delete_file(owner: Owner, file_id: UUID) -> Response:
+    db, account = owner
+    row = await attachments.owned(db, account, file_id)
+    if row is None:
+        raise service.missing()
+    await attachments.remove(db, row, now())
+    return Response(status_code=204)
 
 
 @router.post("/ai/context")
@@ -216,6 +305,25 @@ async def checkpoint(
         await service.expire(db, owner, now())
         run, response = await service.get_run(db, owner, run_id)
         if run.state == "running":
+            if run.tool_result and "attachment" in run.tool_result:
+                prompt = await db.get(Message, run.prompt_id)
+                try:
+                    if prompt is None or not prompt.attachment_refs:
+                        raise attachments.unavailable()
+                    await attachments.check(
+                        db,
+                        config(request),
+                        owner,
+                        run.conversation_id,
+                        attachments.selections(prompt.attachment_refs),
+                        now(),
+                    )
+                except IdentityError:
+                    run.tool_result = {"attachment": True}
+                    service.finish(run, "cancelled", now(), "attachment_unavailable")
+                    return await service.run_view(
+                        db, config(request), run, response, now()
+                    )
             if delta:
                 candidate = response.content + delta
                 if len(candidate.encode("utf-8")) > service.MAX_OUTPUT_BYTES:
@@ -224,7 +332,13 @@ async def checkpoint(
                     response.content = candidate
                     run.revision += 1
             if state:
-                run.tool_result = result
+                run.tool_result = (
+                    {"attachment": True}
+                    if result is None
+                    and run.tool_result
+                    and "attachment" in run.tool_result
+                    else result
+                )
                 service.finish(run, state, now(), code)
         return await service.run_view(db, config(request), run, response, now())
 
@@ -265,10 +379,49 @@ async def stream(
     summary: str,
     context_market: MarketCode | None,
     research_context: ResearchContext | None,
+    selected_files: list[Selection],
 ) -> AsyncIterator[str]:
     try:
         yield event("run_started", initial)
         async with asyncio.timeout(service.STREAM_SECONDS):
+            if selected_files:
+                yield event("tool_status", initial, progress="Checking selected files…")
+                async with database(request).sessions.begin() as db:
+                    account, _ = await require_session(request, db, lock=True)
+                    if account.id != owner:
+                        raise service.missing()
+                    run, _ = await service.get_run(db, owner, run_id)
+                    if run.state != "running":
+                        raise Stopped
+                    rows = await attachments.check(
+                        db,
+                        config(request),
+                        owner,
+                        run.conversation_id,
+                        selected_files,
+                        now(),
+                        with_content=True,
+                    )
+                if attachments.upload_slots.locked():
+                    raise IdentityError(429, "attachment_busy", "Try again shortly.")
+                async with attachments.upload_slots:
+                    answer = await attachments.analyze(rows, selected_files)
+                if research_context is not None or context_market is not None:
+                    answer = (
+                        "Local file preview only. Combined research-context interpretation requires authorized inference.\n\n"
+                        + answer
+                    )
+                    if len(answer.encode("utf-8")) > service.MAX_OUTPUT_BYTES:
+                        raise attachments.unavailable()
+                view = await checkpoint(
+                    request,
+                    owner,
+                    run_id,
+                    state="completed",
+                    result={"attachment": True, "answer": answer},
+                )
+                yield event(view.state, view)
+                return
             prompt = context[-1][1]
             proposal = (
                 intents.screen_proposal(prompt)
@@ -314,7 +467,20 @@ async def stream(
         except (IdentityError, SQLAlchemyError):
             return
     except IdentityError:
-        # Session revoked or conversation deleted; do not send any more content.
+        # Do not emit file contents when the session/selection changes.
+        if selected_files:
+            try:
+                view = await checkpoint(
+                    request,
+                    owner,
+                    run_id,
+                    state="failed",
+                    code="attachment_unavailable",
+                    result={"attachment": True},
+                )
+                yield event(view.state, view)
+            except (IdentityError, SQLAlchemyError):
+                pass
         return
     except Exception:
         try:
@@ -411,6 +577,7 @@ async def run_stream(request: Request, run_id: UUID) -> StreamingResponse:
     summary = ""
     context_market: MarketCode | None = None
     research_context = None
+    selected_files: list[Selection] = []
     claimed = False
     async with database(request).sessions.begin() as db:
         account, _ = await require_session(request, db, lock=True)
@@ -424,6 +591,7 @@ async def run_stream(request: Request, run_id: UUID) -> StreamingResponse:
                 rows = await service.messages(db, run.conversation_id)
                 context, summary = service.input_history(rows, run.prompt_id)
                 prompt = next(row for row in rows if row.id == run.prompt_id)
+                selected_files = attachments.selections(prompt.attachment_refs)
                 if prompt.research_context:
                     research_context = tool_loop.context_type.validate_python(
                         prompt.research_context
@@ -453,6 +621,7 @@ async def run_stream(request: Request, run_id: UUID) -> StreamingResponse:
             summary,
             context_market,
             research_context,
+            selected_files,
         )
         if claimed
         else snapshot(),

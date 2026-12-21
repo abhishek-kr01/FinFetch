@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from finfetch.ai import research_tools, tool_loop
+from finfetch.ai import attachments, research_tools, tool_loop
 from finfetch.ai.contracts import (
     Ask,
     ConversationView,
@@ -122,7 +122,25 @@ async def run_view(
     proposal = None
     choices: list[ListingChoice] = []
     stored = run.tool_result
-    if stored and "screen" in stored:
+    if stored and "attachment" in stored:
+        prompt = await db.get(Message, run.prompt_id)
+        try:
+            if prompt is None or not prompt.attachment_refs:
+                raise attachments.unavailable()
+            await attachments.check(
+                db,
+                settings,
+                run.owner_id,
+                run.conversation_id,
+                attachments.selections(prompt.attachment_refs),
+                at,
+            )
+            content = str(stored.get("answer", ""))
+        except IdentityError:
+            content = (
+                "File expired, deleted or unavailable. Re-attach a file to ask again."
+            )
+    elif stored and "screen" in stored:
         if settings.ai_fixtures and settings.research_fixtures:
             proposal = ScreenSpec.model_validate(stored["screen"])
     elif stored:
@@ -262,6 +280,14 @@ async def history(
                 research=research,
                 research_context=reference,
                 run=run,
+                attachments=await attachments.message_views(
+                    db,
+                    settings,
+                    conversation.owner_id,
+                    conversation.id,
+                    row.attachment_refs,
+                    at,
+                ),
             )
         )
     return History(
@@ -341,7 +367,9 @@ async def start(
     payload = {
         "conversation": str(conversation.id),
         "target": str(target),
-        "body": body.model_dump(mode="json", exclude={"research_context"})
+        "body": body.model_dump(
+            mode="json", exclude={"research_context", "attachments"}
+        )
         if body
         else None,
     }
@@ -350,6 +378,11 @@ async def start(
         payload["body"]["research_context"] = body.research_context.model_dump(
             mode="json"
         )
+    if body and body.attachments:
+        assert isinstance(payload["body"], dict)
+        payload["body"]["attachments"] = [
+            item.model_dump(mode="json") for item in body.attachments
+        ]
     fingerprint = hashlib.sha256(
         json.dumps(payload, sort_keys=True).encode()
     ).hexdigest()
@@ -389,6 +422,27 @@ async def start(
                 "context_unavailable",
                 "Research context is unavailable. Remove or change it to continue.",
             ) from None
+    original = None
+    if body is None:
+        assert selected is not None
+        original = next(
+            (
+                row
+                for row in rows
+                if row.id == selected.parent_id and row.role == "user"
+            ),
+            None,
+        )
+        if original is None:
+            raise missing()
+    selected_files = (
+        body.attachments
+        if body
+        else attachments.selections(original.attachment_refs if original else None)
+    )
+    await attachments.check(
+        db, settings, owner, conversation.id, selected_files, at, touch=True
+    )
     await reserve(db, owner, at)
     position = rows[-1].position + 1 if rows else 1
     if body:
@@ -401,6 +455,9 @@ async def start(
             context_market=body.context_market,
             research_context=body.research_context.model_dump(mode="json")
             if body.research_context
+            else None,
+            attachment_refs=[item.model_dump(mode="json") for item in selected_files]
+            if selected_files
             else None,
             created_at=at,
             parent_id=selected.parent_id
@@ -416,17 +473,7 @@ async def start(
                 " ".join(body.content.split())[:80] or "New conversation"
             )
     else:
-        assert selected is not None
-        original = next(
-            (
-                row
-                for row in rows
-                if row.id == selected.parent_id and row.role == "user"
-            ),
-            None,
-        )
-        if original is None:
-            raise missing()
+        assert original is not None
         prompt = original
     response = Message(
         id=uuid4(),
@@ -451,6 +498,7 @@ async def start(
         created_at=at,
         expires_at=at + timedelta(seconds=LEASE_SECONDS),
         reserved_tokens=RESERVED_TOKENS,
+        tool_result={"attachment": True} if selected_files else None,
     )
     db.add(run)
     conversation.updated_at = at

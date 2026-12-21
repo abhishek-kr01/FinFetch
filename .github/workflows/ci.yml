@@ -80,6 +80,11 @@ jobs:
         run: |
           npx --no-install playwright install --with-deps chromium
           npm run test:e2e
+      - name: Synthetic attachment browser verification
+        working-directory: frontend
+        env:
+          FINFETCH_ATTACHMENT_FIXTURES: "true"
+        run: npx --no-install playwright test tests/e2e/attachments.spec.ts
       - name: Check dependency advisories
         run: |
           failed=0

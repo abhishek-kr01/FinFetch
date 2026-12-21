@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     disclosures_pilot: bool = False
     alert_fixtures: bool = False
     ai_fixtures: bool = False
+    attachment_fixtures: bool = False
     gemini_api_key: SecretStr | None = None
     gemini_model: Literal["gemini-3.1-flash-lite"] = "gemini-3.1-flash-lite"
     gemini_probe_enabled: bool = False
@@ -76,7 +77,13 @@ class Settings(BaseSettings):
                     raise ValueError(
                         "Account fixtures require local/test and a loopback app origin"
                     )
-                if self.ai_fixtures or self.gemini_probe_enabled:
+                if self.attachment_fixtures and not self.ai_fixtures:
+                    raise ValueError("Attachment fixtures require local AI fixtures.")
+                if (
+                    self.ai_fixtures
+                    or self.attachment_fixtures
+                    or self.gemini_probe_enabled
+                ):
                     if (
                         not self.auth_fixtures
                         or self.app_env not in ("local", "test")

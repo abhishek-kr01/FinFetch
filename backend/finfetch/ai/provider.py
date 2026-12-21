@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import io
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -69,7 +70,7 @@ class FixtureProvider:
             answer = (
                 "This local educational preview cannot answer that question with verified financial evidence. "
                 "Try a starter question about revenue, financial statements, compound interest or P/E. "
-                "Live prices, company analysis, web search and attachments are unavailable here."
+                "Live prices and web search are unavailable in this preview."
             )
         if context_market:
             reference = fixture_context(context_market)
@@ -231,14 +232,71 @@ async def financial_probe(settings: Settings, database: Database) -> bool:
         )
 
 
-async def probe(*, tools: bool = False) -> None:
+async def multimodal_probe(settings: Settings, database: Database) -> bool:
+    """One fixed synthetic request. No user file or conversation can reach it."""
+    from PIL import Image
+    from pypdf import PdfWriter
+
+    from finfetch.ai import attachment_parser, attachments
+
+    await reserve_probe(settings, database, 1, 8192)
+    pdf = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    writer.write(pdf)
+    image = io.BytesIO()
+    Image.new("RGB", (48, 48), "red").save(image, format="PNG")
+    results = [
+        attachment_parser.parse(pdf.getvalue(), "pdf", {"page_from": 1, "page_to": 1}),
+        attachment_parser.parse(image.getvalue(), "png", {}),
+        attachment_parser.parse(
+            b"12.10\n0.20\n", "csv", {"sheet": "CSV", "cell_range": "A1:A2"}
+        ),
+    ]
+    parts = [attachments.native_part(result) for result in results]
+    parts.append(
+        types.Part.from_text(
+            text="For these fictional fixtures only, return JSON with the PDF page count as pages, the image color as color, and the sum of the two values as total."
+        )
+    )
+    content = types.Content(role="user", parts=parts)
+    if len(content.model_dump_json(exclude_none=True).encode()) > 8192:
+        raise ValueError("Synthetic probe input exceeds its limit.")
+    async with asyncio.timeout(30), client_for(settings).aio as client:
+        response = await client.models.generate_content(
+            model=settings.gemini_model,
+            contents=[content],
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                max_output_tokens=256,
+                temperature=0,
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(
+                    disable=True
+                ),
+            ),
+        )
+        answer = response.text or ""
+        if len(answer.encode()) > 1024:
+            return False
+        value = json.loads(answer)
+        return (
+            isinstance(value, dict)
+            and value.get("pages") == 1
+            and str(value.get("color", "")).lower() == "red"
+            and str(value.get("total")) in ("12.3", "12.30")
+        )
+
+
+async def probe(*, tools: bool = False, multimodal: bool = False) -> None:
     settings = Settings.load()
     database = Database(settings.database)
     try:
         if not await database.ready():
             raise ValueError("V2 database schema is unavailable.")
         passed = (
-            await financial_probe(settings, database)
+            await multimodal_probe(settings, database)
+            if multimodal
+            else await financial_probe(settings, database)
             if tools
             else "25%" in await synthetic_probe(settings, database)
         )
@@ -249,10 +307,12 @@ async def probe(*, tools: bool = False) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--financial-tools", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--financial-tools", action="store_true")
+    group.add_argument("--multimodal", action="store_true")
     args = parser.parse_args()
     try:
-        asyncio.run(probe(tools=args.financial_tools))
+        asyncio.run(probe(tools=args.financial_tools, multimodal=args.multimodal))
     except Exception as exc:
         # No prompt, credential, upstream response or provider exception text in logs.
         print("Gemini probe unavailable:", type(exc).__name__)

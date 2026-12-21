@@ -7,6 +7,7 @@ import {
   useInfiniteQuery,
   useQuery,
   useQueryClient,
+  type InfiniteData,
 } from "@tanstack/react-query";
 import { AppShell } from "@/components/app-shell";
 import {
@@ -18,9 +19,16 @@ import {
 } from "@/components/account/controls";
 import { useAccount } from "@/components/account/provider";
 import {
+  DraftAttachments,
+  SentAttachment,
+  defaultSelection,
+  type DraftFile,
+} from "@/components/ai-attachments";
+import {
   cancelRun,
   createConversation,
   deleteConversation,
+  deleteAttachment,
   editMessage,
   isActive,
   readAiStatus,
@@ -30,7 +38,9 @@ import {
   renameConversation,
   sendMessage,
   streamRun,
+  uploadAttachment,
   type AiContext,
+  type AiHistory,
   type AiMessage,
   type AiRun,
   type AiStatus,
@@ -94,6 +104,9 @@ function ConversationWorkspace() {
   const [connectionError, setConnectionError] = useState("");
   const [reconnect, setReconnect] = useState(0);
   const [announcement, setAnnouncement] = useState("");
+  const [files, setFiles] = useState<DraftFile[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const filePicker = useRef<HTMLInputElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const attempt = useRef<{ signature: string; key: string } | null>(null);
   const action = useAction();
@@ -127,6 +140,12 @@ function ConversationWorkspace() {
         : undefined,
     enabled: Boolean(scope && selected),
     gcTime: 0,
+    refetchInterval: (query) =>
+      query.state.data?.pages.some((page) =>
+        page.messages.some((message) => message.attachments.length > 0),
+      )
+        ? 30_000
+        : false,
   });
   const rows =
     detail.data?.pages
@@ -136,7 +155,23 @@ function ConversationWorkspace() {
   const contexts = status.data?.contexts ?? [];
   const context = contexts.find((row) => row.market === contextMarket);
   const enabled = status.data?.mode === "fixture";
-  const busy = Boolean(activeId || action.busy || action.seconds > 0);
+  const busy = Boolean(
+    activeId || action.busy || action.seconds > 0 || uploading,
+  );
+  const filesEnabled = Boolean(status.data?.attachments);
+  const limits = status.data?.attachment_limits;
+  const totalPages = files.reduce(
+    (total, item) =>
+      total +
+      (item.selection?.page_from && item.selection.page_to
+        ? item.selection.page_to - item.selection.page_from + 1
+        : 0),
+    0,
+  );
+  const filesBlocked =
+    files.some((item) => !item.selection || item.error) ||
+    totalPages > (limits?.max_pdf_pages ?? 20) ||
+    (files.length > 0 && !filesEnabled);
   const statusTitle = enabled
     ? "Educational & synthetic preview"
     : "AI unavailable";
@@ -217,6 +252,7 @@ function ConversationWorkspace() {
     setContextMarket(null);
     setResearch(null);
     setHandoff(null);
+    setFiles([]);
     setAnnouncement("New conversation.");
     action.setError("");
     composer.current?.focus();
@@ -228,6 +264,7 @@ function ConversationWorkspace() {
     setContextMarket(null);
     setResearch(null);
     setHandoff(null);
+    setFiles([]);
     action.setError("");
   }
 
@@ -249,13 +286,144 @@ function ConversationWorkspace() {
     });
   }
 
+  async function attach(chosen: File[]) {
+    if (!filesEnabled || !limits || busy || !chosen.length) return;
+    if (files.length + chosen.length > limits.max_files) {
+      action.setError(`Choose up to ${limits.max_files} files per message.`);
+      return;
+    }
+    setUploading(true);
+    action.setError("");
+    try {
+      const id = selected || (await mutate(createConversation)).id;
+      setSelected(id);
+      await cache.invalidateQueries({ queryKey: [...key, "lists"] });
+      for (const file of chosen) {
+        const draftKey = crypto.randomUUID();
+        setFiles((prior) => [...prior, { key: draftKey, name: file.name }]);
+        try {
+          if (file.size > limits.max_file_bytes || file.size === 0)
+            throw new Error("Choose a non-empty file up to 3 MiB.");
+          const value = await mutate((csrf) =>
+            uploadAttachment(csrf, id, file),
+          );
+          setFiles((prior) =>
+            prior.map((item) =>
+              item.key === draftKey
+                ? {
+                    ...item,
+                    file: value,
+                    selection: defaultSelection(value, limits),
+                  }
+                : item,
+            ),
+          );
+        } catch (error) {
+          setFiles((prior) =>
+            prior.map((item) =>
+              item.key === draftKey
+                ? {
+                    ...item,
+                    error:
+                      error instanceof Error
+                        ? error.message
+                        : "File could not be checked.",
+                  }
+                : item,
+            ),
+          );
+        }
+      }
+    } catch {
+      action.setError(
+        "Could not start a conversation for these files. Try again.",
+      );
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function removeFile(id: string) {
+    await mutate((csrf) => deleteAttachment(csrf, id));
+    setFiles((prior) => prior.filter((item) => item.file?.id !== id));
+    // Clear stale file-backed evidence from all conversation pages immediately.
+    // Reload the authoritative redacted history after the mutation.
+    cache.setQueriesData<InfiniteData<AiHistory>>(
+      { queryKey: historyKey },
+      (prior) => {
+        if (!prior) return prior;
+        const affected = new Set(
+          prior.pages.flatMap((page) =>
+            page.messages
+              .filter((message) =>
+                message.attachments.some((file) => file.id === id),
+              )
+              .map((message) => message.id),
+          ),
+        );
+        return {
+          ...prior,
+          pages: prior.pages.map((page) => ({
+            ...page,
+            messages: page.messages.map((message) => {
+              if (affected.has(message.id))
+                return {
+                  ...message,
+                  attachments: message.attachments.map((file) =>
+                    file.id === id
+                      ? {
+                          id,
+                          state: "unavailable",
+                          filename: null,
+                          format: null,
+                          details: null,
+                          size_bytes: null,
+                          expires_at: null,
+                          selection: null,
+                        }
+                      : file,
+                  ),
+                };
+              if (message.run && affected.has(message.run.prompt_id)) {
+                const content =
+                  "File expired, deleted or unavailable. Re-attach a file to ask again.";
+                return {
+                  ...message,
+                  content,
+                  run: { ...message.run, content },
+                };
+              }
+              return message;
+            }),
+          })),
+        };
+      },
+    );
+    await refresh();
+  }
+
+  function removeDraft(item: DraftFile) {
+    if (item.file) {
+      void action.run(() => removeFile(item.file!.id));
+    } else {
+      setFiles((prior) => prior.filter((row) => row.key !== item.key));
+    }
+  }
+
   function submit() {
-    if (!enabled || busy || !draft.trim()) return;
+    if (!enabled || busy || filesBlocked || !draft.trim()) return;
     void action.run(async () => {
       const body: AskInput = {
         content: draft.trim(),
         context_market: research ? null : contextMarket,
         ...(research ? { research_context: research } : {}),
+        ...(files.length
+          ? {
+              attachments: files.flatMap((item) =>
+                item.selection ? [item.selection] : [],
+              ),
+            }
+          : {}),
       };
       const id = selected || (await mutate(createConversation)).id;
       setSelected(id);
@@ -264,6 +432,7 @@ function ConversationWorkspace() {
         JSON.stringify([id, body]),
       );
       setDraft("");
+      setFiles([]);
     });
   }
 
@@ -273,6 +442,13 @@ function ConversationWorkspace() {
       context_market: row.context?.market ?? null,
       ...(row.research_context
         ? { research_context: row.research_context }
+        : {}),
+      ...(row.attachments.length
+        ? {
+            attachments: row.attachments.flatMap((file) =>
+              file.selection ? [file.selection] : [],
+            ),
+          }
         : {}),
     };
     await begin(
@@ -308,7 +484,7 @@ function ConversationWorkspace() {
         className="control w-full"
         data-variant="primary"
         type="button"
-        disabled={!enabled || action.busy}
+        disabled={!enabled || action.busy || uploading}
         onClick={() => {
           newChat();
           close?.();
@@ -335,7 +511,7 @@ function ConversationWorkspace() {
                 type="button"
                 aria-current={row.id === selected ? "true" : undefined}
                 className="ai-history-item rounded-lg w-full px-3 py-2 text-start text-sm min-h-11 wrap-anywhere"
-                disabled={action.busy}
+                disabled={action.busy || uploading}
                 onClick={() => {
                   select(row.id);
                   close?.();
@@ -374,7 +550,7 @@ function ConversationWorkspace() {
           type="button"
           className="control"
           data-variant="primary"
-          disabled={!enabled || action.busy}
+          disabled={!enabled || action.busy || uploading}
           onClick={newChat}
         >
           + New chat
@@ -414,7 +590,7 @@ function ConversationWorkspace() {
             {current && (
               <ConversationActions
                 row={current}
-                disabled={action.busy}
+                disabled={action.busy || uploading}
                 rename={async (title) => {
                   await mutate((csrf) =>
                     renameConversation(csrf, current.id, title),
@@ -504,6 +680,8 @@ function ConversationWorkspace() {
                   mutable={enabled && !busy}
                   onEdit={(content) => edit(row, content)}
                   onRegenerate={() => regenerate(row)}
+                  onRemoveFile={removeFile}
+                  fileRemovalDisabled={action.busy || uploading}
                 />
               ))}
             </div>
@@ -529,7 +707,7 @@ function ConversationWorkspace() {
                 change={handoff.from}
               />
             </section>
-          ) : (
+          ) : files.length ? null : (
             <div className="flex flex-1 flex-col justify-center gap-3 py-2 sm:gap-5 sm:py-5 max-w-2xl mx-auto w-full">
               <div className="space-y-2 text-center">
                 <h2>What would you like to research?</h2>
@@ -628,6 +806,42 @@ function ConversationWorkspace() {
               <label htmlFor="ai-composer" className="sr-only">
                 Ask a financial question
               </label>
+              {filesEnabled && limits && (
+                <>
+                  <DraftAttachments
+                    files={files}
+                    limits={limits}
+                    busy={busy}
+                    change={(draftKey, selection) =>
+                      setFiles((prior) =>
+                        prior.map((item) =>
+                          item.key === draftKey ? { ...item, selection } : item,
+                        ),
+                      )
+                    }
+                    remove={removeDraft}
+                  />
+                  {totalPages > limits.max_pdf_pages && (
+                    <p role="alert" className="text-sm text-[var(--error)]">
+                      Select at most {limits.max_pdf_pages} PDF pages across all
+                      files.
+                    </p>
+                  )}
+                  <input
+                    ref={filePicker}
+                    className="hidden"
+                    type="file"
+                    multiple
+                    aria-label="Select synthetic files"
+                    accept=".pdf,.csv,.xlsx,.png,.jpg,.jpeg,.txt,.docx"
+                    onChange={(event) => {
+                      const chosen = Array.from(event.target.files ?? []);
+                      event.target.value = "";
+                      void attach(chosen);
+                    }}
+                  />
+                </>
+              )}
               <textarea
                 ref={composer}
                 id="ai-composer"
@@ -653,9 +867,18 @@ function ConversationWorkspace() {
                   <button
                     className="control min-w-11"
                     type="button"
-                    disabled
-                    title="Attachments are unavailable in this phase."
-                    aria-label="Attach (off)"
+                    disabled={
+                      !filesEnabled ||
+                      busy ||
+                      files.length >= (limits?.max_files ?? 3)
+                    }
+                    title={
+                      filesEnabled
+                        ? "Attach a non-sensitive synthetic example"
+                        : "Private file analysis is unavailable."
+                    }
+                    aria-label={filesEnabled ? "Attach" : "Attach (off)"}
+                    onClick={() => filePicker.current?.click()}
                   >
                     <svg
                       className="sm:hidden"
@@ -672,7 +895,9 @@ function ConversationWorkspace() {
                         strokeLinecap="round"
                       />
                     </svg>
-                    <span className="hidden sm:inline">Attach (off)</span>
+                    <span className="hidden sm:inline">
+                      {filesEnabled ? "Attach" : "Attach (off)"}
+                    </span>
                   </button>
                   <button
                     className="control min-w-11"
@@ -701,16 +926,17 @@ function ConversationWorkspace() {
                   className="control"
                   data-variant="primary"
                   type="submit"
-                  disabled={!enabled || busy || !draft.trim()}
+                  disabled={!enabled || busy || filesBlocked || !draft.trim()}
                 >
                   Send <span aria-hidden="true">↑</span>
                 </button>
               </div>
             </div>
             <p className="secondary-text text-xs">
-              Local preview. Chats stay in your account. Research uses labeled
-              synthetic data and hypothetical calculations. Live data, web
-              search and file uploads are unavailable.
+              {filesEnabled && limits
+                ? `Synthetic files only. Do not attach private or sensitive documents. ${files.length} of ${limits.max_files} files · 3 MiB per file · ${limits.max_pdf_pages} PDF pages per message. Files stay local; select Send to analyze.`
+                : "Private file analysis is unavailable. Your text composer and research context still work in the local preview."}{" "}
+              Live data and web search are unavailable.
             </p>
           </form>
         </section>
@@ -1001,12 +1227,16 @@ function MessageCard({
   mutable,
   onEdit,
   onRegenerate,
+  onRemoveFile,
+  fileRemovalDisabled,
 }: {
   row: AiMessage;
   live: AiRun | null | undefined;
   mutable: boolean;
   onEdit: (text: string) => Promise<void>;
   onRegenerate: () => void;
+  onRemoveFile: (id: string) => Promise<void>;
+  fileRemovalDisabled: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(row.content);
@@ -1038,6 +1268,14 @@ function MessageCard({
           {row.research.label}
         </p>
       )}
+      {row.attachments.map((file) => (
+        <SentAttachment
+          key={file.id}
+          file={file}
+          remove={onRemoveFile}
+          busy={fileRemovalDisabled}
+        />
+      ))}
       {editing ? (
         <form
           className="space-y-2"
@@ -1117,7 +1355,10 @@ function MessageCard({
             type="button"
             className="control"
             data-variant="quiet"
-            disabled={!mutable}
+            disabled={
+              !mutable ||
+              row.attachments.some((file) => file.state === "unavailable")
+            }
             onClick={() => {
               setText(row.content);
               setEditing(true);

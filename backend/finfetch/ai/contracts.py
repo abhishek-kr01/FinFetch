@@ -11,6 +11,7 @@ from pydantic import (
     model_validator,
 )
 
+from finfetch.ai.attachment_contracts import FileView, Limits, Selection
 from finfetch.ai.research_context import ContextLabel, ListingChoice, ResearchContext
 from finfetch.market.contracts import MarketCode
 from finfetch.market.fixtures import LISTINGS
@@ -45,11 +46,14 @@ class Ask(Input):
     content: Prompt
     context_market: MarketCode | None = None
     research_context: ResearchContext | None = None
+    attachments: list[Selection] = Field(default_factory=list, max_length=3)
 
     @model_validator(mode="after")
     def one_context(self) -> "Ask":
         if self.context_market and self.research_context:
             raise ValueError("Choose one research context.")
+        if len({item.file_id for item in self.attachments}) != len(self.attachments):
+            raise ValueError("Each attachment may be selected once.")
         return self
 
     @field_validator("content")
@@ -120,6 +124,7 @@ class MessageView(BaseModel):
     run: RunView | None
     research: ContextLabel | None = None
     research_context: ResearchContext | None = None
+    attachments: list[FileView] = Field(default_factory=list)
 
 
 class History(BaseModel):
@@ -136,5 +141,6 @@ class Status(BaseModel):
     message_limit: int = 2000
     live_inference: Literal[False] = False
     research_tools: bool = False
-    attachments: Literal[False] = False
+    attachments: bool = False
+    attachment_limits: Limits = Field(default_factory=Limits)
     grounding: Literal[False] = False

@@ -47,6 +47,43 @@ const conversation = z.object({
   created_at: stamp,
   updated_at: stamp,
 });
+export const fileSelection = z.object({
+  file_id: uuid,
+  page_from: z.int().positive().nullish(),
+  page_to: z.int().positive().nullish(),
+  sheet: z.string().nullish(),
+  cell_range: z.string().nullish(),
+});
+const attachment = z.object({
+  id: uuid,
+  filename: z.string().nullable(),
+  format: z
+    .enum(["pdf", "csv", "xlsx", "png", "jpg", "txt", "docx"])
+    .nullable(),
+  size_bytes: z.int().positive().nullable(),
+  state: z.enum(["ready", "unavailable"]),
+  details: z
+    .object({
+      pages: z.int().positive().nullable(),
+      sheets: z
+        .array(z.object({ name: z.string(), rows: z.int(), columns: z.int() }))
+        .nullable(),
+      width: z.int().positive().nullable(),
+      height: z.int().positive().nullable(),
+      lines: z.int().positive().nullable(),
+    })
+    .nullable(),
+  expires_at: stamp.nullable(),
+  selection: fileSelection.nullable(),
+});
+const attachmentLimits = z.object({
+  max_file_bytes: z.int().positive(),
+  max_files: z.int().positive(),
+  max_total_bytes: z.int().positive(),
+  account_bytes: z.int().positive(),
+  max_pdf_pages: z.int().positive(),
+  max_selection_cells: z.int().positive(),
+});
 export const run = z.object({
   id: uuid,
   conversation_id: uuid,
@@ -77,6 +114,7 @@ const message = z.object({
   run: run.nullable(),
   research: researchLabel.nullable().optional(),
   research_context: researchReference.nullable().optional(),
+  attachments: z.array(attachment).max(3),
 });
 const history = z.object({
   conversation,
@@ -91,7 +129,8 @@ const status = z.object({
   message_limit: z.int().min(1).max(2000),
   live_inference: z.literal(false),
   research_tools: z.boolean().optional(),
-  attachments: z.literal(false),
+  attachments: z.boolean(),
+  attachment_limits: attachmentLimits,
   grounding: z.literal(false),
 });
 export type AiContext = z.infer<typeof context>;
@@ -99,12 +138,17 @@ export type Conversation = z.infer<typeof conversation>;
 export type AiMessage = z.infer<typeof message>;
 export type AiRun = z.infer<typeof run>;
 export type AiStatus = z.infer<typeof status>;
+export type AiHistory = z.infer<typeof history>;
 export type ResearchReference = z.infer<typeof researchReference>;
 export type ResearchLabel = z.infer<typeof researchLabel>;
+export type Attachment = z.infer<typeof attachment>;
+export type FileSelection = z.infer<typeof fileSelection>;
+export type AttachmentLimits = z.infer<typeof attachmentLimits>;
 export type AskInput = {
   content: string;
   context_market: z.infer<typeof market> | null;
   research_context?: ResearchReference;
+  attachments?: FileSelection[];
 };
 export type HistoryCursor = { before: string; branch: string };
 
@@ -174,6 +218,26 @@ function change<S extends z.ZodType>(
 }
 export function createConversation(csrf: string) {
   return change("/conversations", conversation, 201, csrf, "POST");
+}
+export function uploadAttachment(
+  csrf: string,
+  conversation: string,
+  file: File,
+) {
+  return request("/files", attachment, 201, {
+    method: "POST",
+    headers: {
+      "X-FinFetch-CSRF": csrf,
+      "X-FinFetch-Conversation": uuid.parse(conversation),
+      "X-FinFetch-Filename": encodeURIComponent(file.name),
+      "X-FinFetch-Synthetic": "true",
+      "Content-Type": "application/octet-stream",
+    },
+    body: file,
+  });
+}
+export function deleteAttachment(csrf: string, id: string) {
+  return change(`/files/${uuid.parse(id)}`, z.undefined(), 204, csrf, "DELETE");
 }
 export function renameConversation(csrf: string, id: string, title: string) {
   return change(path(id), conversation, 200, csrf, "PATCH", { title });
