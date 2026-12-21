@@ -1,0 +1,134 @@
+from datetime import datetime
+from uuid import UUID, uuid4
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from finfetch.db import Base
+
+
+class Conversation(Base):
+    __tablename__ = "ai_conversations"
+    __table_args__ = (
+        Index("ix_ai_conversations_owner_updated", "owner_id", "updated_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    owner_id: Mapped[UUID] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE")
+    )
+    title: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Message(Base):
+    __tablename__ = "ai_messages"
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "position", name="uq_ai_messages_position"),
+        CheckConstraint(
+            "role IN ('user', 'assistant') AND position > 0", name="role_position"
+        ),
+        CheckConstraint(
+            "context_market IS NULL OR context_market IN ('US', 'IN')",
+            name="context_market",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    conversation_id: Mapped[UUID] = mapped_column(
+        ForeignKey("ai_conversations.id", ondelete="CASCADE")
+    )
+    parent_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("ai_messages.id", ondelete="CASCADE")
+    )
+    replaces_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("ai_messages.id", ondelete="SET NULL")
+    )
+    position: Mapped[int]
+    role: Mapped[str] = mapped_column(String(9))
+    content: Mapped[str] = mapped_column(Text)
+    context_market: Mapped[str | None] = mapped_column(String(2))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+ACTIVE_STATES = ("queued", "running")
+
+
+class Run(Base):
+    __tablename__ = "ai_runs"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "request_key", name="uq_ai_runs_request"),
+        UniqueConstraint("response_id", name="uq_ai_runs_response"),
+        Index("ix_ai_runs_conversation", "conversation_id"),
+        Index(
+            "uq_ai_runs_active_owner",
+            "owner_id",
+            unique=True,
+            postgresql_where=text("state IN ('queued', 'running')"),
+        ),
+        CheckConstraint(
+            "state IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
+            name="state",
+        ),
+        CheckConstraint("reserved_tokens > 0 AND revision >= 0", name="budget"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    owner_id: Mapped[UUID] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE")
+    )
+    conversation_id: Mapped[UUID] = mapped_column(
+        ForeignKey("ai_conversations.id", ondelete="CASCADE")
+    )
+    prompt_id: Mapped[UUID] = mapped_column(
+        ForeignKey("ai_messages.id", ondelete="CASCADE")
+    )
+    response_id: Mapped[UUID] = mapped_column(
+        ForeignKey("ai_messages.id", ondelete="CASCADE")
+    )
+    request_key: Mapped[UUID]
+    request_hash: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(9))
+    failure_code: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reserved_tokens: Mapped[int]
+    revision: Mapped[int] = mapped_column(default=0)
+
+
+class Usage(Base):
+    """Fixed-window reservation counters, independent of conversation deletion."""
+
+    __tablename__ = "ai_usage"
+    __table_args__ = (
+        CheckConstraint(
+            "minute_requests >= 0 AND day_requests >= 0 AND minute_tokens >= 0 AND day_tokens >= 0",
+            name="nonnegative",
+        ),
+        CheckConstraint(
+            "(owner_id IS NULL AND scope IN ('fixture', 'gemini_probe')) OR (owner_id IS NOT NULL AND scope = CAST(owner_id AS text))",
+            name="scope",
+        ),
+    )
+
+    scope: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE"), unique=True
+    )
+    minute_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    day_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    minute_requests: Mapped[int]
+    day_requests: Mapped[int]
+    minute_tokens: Mapped[int]
+    day_tokens: Mapped[int]

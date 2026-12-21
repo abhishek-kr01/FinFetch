@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
@@ -29,6 +29,13 @@ class Settings(BaseSettings):
     news_pilot: bool = False
     disclosures_pilot: bool = False
     alert_fixtures: bool = False
+    ai_fixtures: bool = False
+    gemini_api_key: SecretStr | None = None
+    gemini_model: Literal["gemini-3.1-flash-lite"] = "gemini-3.1-flash-lite"
+    gemini_probe_enabled: bool = False
+    gemini_verified_rpm: int = Field(default=0, ge=0)
+    gemini_verified_tpm: int = Field(default=0, ge=0)
+    gemini_verified_rpd: int = Field(default=0, ge=0)
 
     @property
     def database(self) -> URL:
@@ -68,6 +75,29 @@ class Settings(BaseSettings):
                 ):
                     raise ValueError(
                         "Account fixtures require local/test and a loopback app origin"
+                    )
+                if self.ai_fixtures or self.gemini_probe_enabled:
+                    if (
+                        not self.auth_fixtures
+                        or self.app_env not in ("local", "test")
+                        or origin.hostname not in ("localhost", "127.0.0.1", "::1")
+                        or self.database.host not in ("localhost", "127.0.0.1", "::1")
+                    ):
+                        raise ValueError(
+                            "AI experiments require isolated local settings."
+                        )
+                if self.gemini_probe_enabled and (
+                    not self.gemini_api_key
+                    or not self.gemini_api_key.get_secret_value().strip()
+                    or min(
+                        self.gemini_verified_rpm,
+                        self.gemini_verified_tpm,
+                        self.gemini_verified_rpd,
+                    )
+                    < 1
+                ):
+                    raise ValueError(
+                        "Gemini experiments require verified free project limits and a key."
                     )
                 return
         except ValueError:

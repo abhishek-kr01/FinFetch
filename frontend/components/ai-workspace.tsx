@@ -1,0 +1,928 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { AppShell } from "@/components/app-shell";
+import {
+  Dialog,
+  Feedback,
+  Field,
+  Submit,
+  useAction,
+} from "@/components/account/controls";
+import { useAccount } from "@/components/account/provider";
+import {
+  cancelRun,
+  createConversation,
+  deleteConversation,
+  editMessage,
+  isActive,
+  readAiStatus,
+  readConversations,
+  readHistory,
+  regenerateMessage,
+  renameConversation,
+  sendMessage,
+  streamRun,
+  type AiContext,
+  type AiMessage,
+  type AiRun,
+  type AiStatus,
+  type AskInput,
+  type Conversation,
+  type HistoryCursor,
+} from "@/lib/api/ai";
+import { AccountError } from "@/lib/api/account";
+
+const starters = [
+  "What is the difference between revenue and profit?",
+  "How do I understand a company's financial statements?",
+  "What is compound interest?",
+  "What does the P/E ratio measure?",
+];
+
+export function AiWorkspace() {
+  const account = useAccount(true);
+  if (!account.data?.account?.verified)
+    return (
+      <AppShell
+        title="Access denied"
+        restricted="FinFetch AI"
+        destination="/ai"
+      />
+    );
+  return (
+    <AppShell title="FinFetch AI" current="ai" destination="/ai">
+      <ConversationWorkspace key={account.data.session_scope ?? "guest"} />
+    </AppShell>
+  );
+}
+
+function ConversationWorkspace() {
+  const account = useAccount(true);
+  const scope = account.data?.session_scope;
+  const cache = useQueryClient();
+  const key = ["account", "ai", scope] as const;
+  const statusKey = [...key, "status"] as const;
+  const historyKey = [...key, "history"] as const;
+  const [selection, setSelected] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [contextMarket, setContextMarket] = useState<"US" | "IN" | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  const [connectionError, setConnectionError] = useState("");
+  const [reconnect, setReconnect] = useState(0);
+  const [announcement, setAnnouncement] = useState("");
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const attempt = useRef<{ signature: string; key: string } | null>(null);
+  const action = useAction();
+  const stop = useAction();
+  const status = useQuery({
+    queryKey: statusKey,
+    queryFn: ({ signal }) => readAiStatus(signal),
+    enabled: Boolean(scope),
+    gcTime: 0,
+    refetchInterval: (query) =>
+      isActive(query.state.data?.active_run) ? 900 : 30_000,
+  });
+  const lists = useQuery({
+    queryKey: [...key, "lists"],
+    queryFn: ({ signal }) => readConversations(signal),
+    enabled: Boolean(scope),
+    gcTime: 0,
+  });
+  const activeRun = status.data?.active_run;
+  const activeId = isActive(activeRun) ? activeRun.id : null;
+  const selected = selection ?? activeRun?.conversation_id ?? "";
+  const current = lists.data?.find((row) => row.id === selected);
+  const detail = useInfiniteQuery({
+    queryKey: [...historyKey, selected],
+    queryFn: ({ pageParam, signal }) =>
+      readHistory(selected, pageParam, signal),
+    initialPageParam: null as HistoryCursor | null,
+    getNextPageParam: (last) =>
+      last.next_before && last.branch
+        ? { before: last.next_before, branch: last.branch }
+        : undefined,
+    enabled: Boolean(scope && selected),
+    gcTime: 0,
+  });
+  const rows =
+    detail.data?.pages
+      .slice()
+      .reverse()
+      .flatMap((page) => page.messages) ?? [];
+  const contexts = status.data?.contexts ?? [];
+  const context = contexts.find((row) => row.market === contextMarket);
+  const enabled = status.data?.mode === "fixture";
+  const busy = Boolean(activeId || action.busy || action.seconds > 0);
+  const statusTitle = enabled
+    ? "Educational & synthetic preview"
+    : "AI unavailable";
+
+  useEffect(() => {
+    if (!activeId || !scope) return;
+    const controller = new AbortController();
+    const queryKey = ["account", "ai", scope, "status"];
+    const histories = ["account", "ai", scope, "history"];
+    void streamRun(activeId, controller.signal, (value) => {
+      setSelected((prior) => prior ?? value.conversation_id);
+      setConnectionError("");
+      cache.setQueryData<AiStatus>(queryKey, (prior) => {
+        if (!prior || (prior.active_run && prior.active_run.id !== value.id))
+          return prior;
+        if (prior.active_run && prior.active_run.revision > value.revision)
+          return prior;
+        return { ...prior, active_run: isActive(value) ? value : null };
+      });
+      if (!isActive(value)) {
+        setAnnouncement(
+          value.state === "completed"
+            ? "Response ready."
+            : value.state === "cancelled"
+              ? "Generation stopped."
+              : "Response interrupted.",
+        );
+        void cache.invalidateQueries({ queryKey: histories });
+      }
+    })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setConnectionError(
+          "Connection interrupted. Reconnect to check the saved response.",
+        );
+        if (error instanceof AccountError && error.code === "sign_in_required")
+          void cache.invalidateQueries({ queryKey: ["account", "context"] });
+      })
+      .finally(() => {
+        void cache.invalidateQueries({ queryKey });
+        void cache.invalidateQueries({ queryKey: histories });
+      });
+    return () => {
+      controller.abort();
+      void cache.invalidateQueries({ queryKey: histories });
+    };
+  }, [activeId, cache, scope, reconnect]);
+
+  async function mutate<T>(work: (csrf: string) => Promise<T>) {
+    if (!account.data?.csrf)
+      throw new AccountError("Sign in to continue.", "sign_in_required");
+    try {
+      return await work(account.data.csrf);
+    } catch (error) {
+      if (
+        error instanceof AccountError &&
+        ["sign_in_required", "verify_required"].includes(error.code)
+      ) {
+        await cache.cancelQueries({ queryKey: key });
+        cache.removeQueries({ queryKey: key });
+        await account.refresh();
+      }
+      throw error;
+    }
+  }
+
+  async function refresh() {
+    await cache.invalidateQueries({ queryKey: key });
+  }
+
+  function newChat() {
+    setSelected("");
+    setDraft("");
+    setContextMarket(null);
+    setAnnouncement("New conversation.");
+    action.setError("");
+    composer.current?.focus();
+  }
+
+  function select(id: string) {
+    setSelected(id);
+    setDraft("");
+    setContextMarket(null);
+    action.setError("");
+  }
+
+  async function begin(
+    work: (csrf: string, requestKey: string) => Promise<AiRun>,
+    signature: string,
+  ) {
+    if (attempt.current?.signature !== signature)
+      attempt.current = { signature, key: crypto.randomUUID() };
+    const value = await mutate((csrf) => work(csrf, attempt.current!.key));
+    attempt.current = null;
+    cache.setQueryData<AiStatus>(statusKey, (prior) =>
+      prior ? { ...prior, active_run: isActive(value) ? value : null } : prior,
+    );
+    setConnectionError("");
+    await cache.invalidateQueries({ queryKey: [...key, "lists"] });
+    await cache.invalidateQueries({
+      queryKey: [...historyKey, value.conversation_id],
+    });
+  }
+
+  function submit() {
+    if (!enabled || busy || !draft.trim()) return;
+    void action.run(async () => {
+      const body: AskInput = {
+        content: draft.trim(),
+        context_market: contextMarket,
+      };
+      const id = selected || (await mutate(createConversation)).id;
+      setSelected(id);
+      await begin(
+        (csrf, requestKey) => sendMessage(csrf, id, body, requestKey),
+        JSON.stringify([id, body]),
+      );
+      setDraft("");
+    });
+  }
+
+  async function edit(row: AiMessage, content: string) {
+    const body: AskInput = {
+      content,
+      context_market: row.context?.market ?? null,
+    };
+    await begin(
+      (csrf, requestKey) =>
+        editMessage(csrf, selected, row.id, body, requestKey),
+      JSON.stringify([selected, row.id, body]),
+    );
+  }
+
+  function regenerate(row: AiMessage) {
+    void action.run(() =>
+      begin(
+        (csrf, requestKey) =>
+          regenerateMessage(csrf, selected, row.id, requestKey),
+        JSON.stringify([selected, row.id, "regenerate"]),
+      ),
+    );
+  }
+
+  function cancel() {
+    if (!activeId) return;
+    void stop.run(async () => {
+      await mutate((csrf) => cancelRun(csrf, activeId));
+      setConnectionError("");
+      setAnnouncement("Generation stopped.");
+      await refresh();
+    });
+  }
+
+  const historyPanel = (close?: () => void) => (
+    <div className="space-y-4">
+      <button
+        className="control w-full"
+        data-variant="primary"
+        type="button"
+        disabled={!enabled || action.busy}
+        onClick={() => {
+          newChat();
+          close?.();
+        }}
+      >
+        + New chat
+      </button>
+      <p className="secondary-text text-sm font-semibold">
+        Recent conversations
+      </p>
+      {lists.isPending ? (
+        <p role="status" className="secondary-text text-sm">
+          Loading conversations…
+        </p>
+      ) : lists.isError ? (
+        <button className="control" onClick={() => void lists.refetch()}>
+          Retry history
+        </button>
+      ) : lists.data?.length ? (
+        <ul className="space-y-1">
+          {lists.data.map((row) => (
+            <li key={row.id}>
+              <button
+                type="button"
+                aria-current={row.id === selected ? "true" : undefined}
+                className="ai-history-item rounded-lg w-full px-3 py-2 text-start text-sm min-h-11 wrap-anywhere"
+                disabled={action.busy}
+                onClick={() => {
+                  select(row.id);
+                  close?.();
+                }}
+              >
+                <span className="block font-medium">{row.title}</span>
+                <span className="secondary-text text-xs">
+                  {new Date(row.updated_at).toLocaleDateString()}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="secondary-text text-sm">
+          No conversations yet. Start a new chat or choose a starter question.
+        </p>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="panel min-w-0 overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b shell-divider p-3 lg:hidden">
+        <Dialog title="Conversation history" trigger="History" drawer>
+          {(close) => (
+            <>
+              {historyPanel(close)}
+              <button type="button" className="control" onClick={close}>
+                Close
+              </button>
+            </>
+          )}
+        </Dialog>
+        <button
+          type="button"
+          className="control"
+          data-variant="primary"
+          disabled={!enabled || action.busy}
+          onClick={newChat}
+        >
+          + New chat
+        </button>
+      </div>
+      <div
+        className={`grid min-w-0 ${collapsed ? "lg:grid-cols-[auto_minmax(0,1fr)]" : "lg:grid-cols-[minmax(13rem,16rem)_minmax(0,1fr)]"}`}
+      >
+        <aside
+          aria-label="Conversation history"
+          className="hidden min-w-0 border-e shell-divider p-4 lg:block"
+        >
+          <button
+            type="button"
+            className="control mb-3 w-full"
+            onClick={() => setCollapsed(!collapsed)}
+          >
+            {collapsed ? "Show history" : "Hide history"}
+          </button>
+          {!collapsed && historyPanel()}
+        </aside>
+        <section
+          aria-label="AI conversation"
+          className="flex min-w-0 flex-col gap-3 p-3 sm:gap-5 sm:p-5 lg:p-6 sm:min-h-[min(40rem,75dvh)]"
+        >
+          <header className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h2
+                className={`wrap-anywhere ${current ? "" : "hidden sm:block"}`}
+              >
+                {current?.title ?? "New conversation"}
+              </h2>
+              <p className="secondary-text text-sm">{statusTitle}</p>
+            </div>
+            {current && (
+              <ConversationActions
+                row={current}
+                disabled={action.busy}
+                rename={async (title) => {
+                  await mutate((csrf) =>
+                    renameConversation(csrf, current.id, title),
+                  );
+                  await refresh();
+                }}
+                remove={async () => {
+                  await mutate((csrf) => deleteConversation(csrf, current.id));
+                  newChat();
+                  await refresh();
+                }}
+              />
+            )}
+          </header>
+          {status.isError && (
+            <Feedback error>
+              Could not check AI availability.{" "}
+              <button className="control" onClick={() => void status.refetch()}>
+                Retry
+              </button>
+            </Feedback>
+          )}
+          {status.isPending && (
+            <p role="status" className="secondary-text text-sm">
+              Checking AI availability…
+            </p>
+          )}
+          {status.data?.mode === "off" && (
+            <Feedback>
+              AI is currently unavailable. Your conversation history remains
+              readable.
+            </Feedback>
+          )}
+          <Feedback error>{action.error}</Feedback>
+          {action.seconds > 0 && (
+            <p className="secondary-text text-sm">
+              Try again in {action.seconds}s.
+            </p>
+          )}
+          <Feedback error>{stop.error}</Feedback>
+          {connectionError && activeId && (
+            <Feedback error>
+              {connectionError}{" "}
+              <button
+                type="button"
+                className="control"
+                onClick={() => {
+                  setConnectionError("");
+                  setReconnect((n) => n + 1);
+                }}
+              >
+                Reconnect
+              </button>
+            </Feedback>
+          )}
+          <p role="status" className="sr-only">
+            {announcement}
+          </p>
+          {selected && detail.isError ? (
+            <Feedback error>
+              Could not load conversation.{" "}
+              <button className="control" onClick={() => void detail.refetch()}>
+                Retry
+              </button>
+            </Feedback>
+          ) : selected && detail.isPending ? (
+            <p role="status">Loading conversation…</p>
+          ) : rows.length ? (
+            <div className="flex-1 min-w-0 space-y-4">
+              {detail.hasNextPage && (
+                <button
+                  className="control"
+                  type="button"
+                  disabled={detail.isFetchingNextPage}
+                  onClick={() => void detail.fetchNextPage()}
+                >
+                  {detail.isFetchingNextPage
+                    ? "Loading…"
+                    : "Load earlier messages"}
+                </button>
+              )}
+              {rows.map((row) => (
+                <MessageCard
+                  key={row.id}
+                  row={row}
+                  live={activeRun?.response_id === row.id ? activeRun : null}
+                  mutable={enabled && !busy}
+                  onEdit={(content) => edit(row, content)}
+                  onRegenerate={() => regenerate(row)}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="flex flex-1 flex-col justify-center gap-3 py-2 sm:gap-5 sm:py-5 max-w-2xl mx-auto w-full">
+              <div className="space-y-2 text-center">
+                <h2>What would you like to research?</h2>
+                <p className="secondary-text text-sm">
+                  Ask in plain language or pick a starter question.
+                </p>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {starters.map((question) => (
+                  <button
+                    type="button"
+                    disabled={!enabled || busy}
+                    className="control justify-between text-start min-h-11 sm:min-h-16"
+                    key={question}
+                    onClick={() => {
+                      setDraft(question);
+                      composer.current?.focus();
+                    }}
+                  >
+                    <span>{question}</span>
+                    <span aria-hidden="true">→</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {activeId && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-2"
+            >
+              <span className="secondary-text text-sm">
+                {activeRun?.conversation_id === selected
+                  ? "Generating response…"
+                  : "Another conversation is generating…"}
+              </span>
+              <button
+                type="button"
+                className="control"
+                disabled={stop.busy}
+                onClick={cancel}
+              >
+                Stop generation
+              </button>
+            </div>
+          )}
+          <form
+            className="space-y-2 mt-auto min-w-0"
+            onSubmit={(event) => {
+              event.preventDefault();
+              submit();
+            }}
+          >
+            <div className="panel p-2 sm:p-3 space-y-2">
+              {context ? (
+                <ContextChip
+                  context={context}
+                  remove={() => setContextMarket(null)}
+                />
+              ) : (
+                enabled && (
+                  <label className="secondary-text text-xs flex flex-wrap gap-2 items-center">
+                    Example context
+                    <select
+                      className="control max-w-full min-w-0 flex-1 sm:flex-none"
+                      value=""
+                      disabled={busy}
+                      onChange={(event) =>
+                        setContextMarket(
+                          event.target.value === "US"
+                            ? "US"
+                            : event.target.value === "IN"
+                              ? "IN"
+                              : null,
+                        )
+                      }
+                    >
+                      <option value="">None</option>
+                      {contexts.map((item) => (
+                        <option key={item.market} value={item.market}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )
+              )}
+              <label htmlFor="ai-composer" className="sr-only">
+                Ask a financial question
+              </label>
+              <textarea
+                ref={composer}
+                id="ai-composer"
+                className="field resize-y"
+                rows={2}
+                placeholder="Ask a financial question..."
+                value={draft}
+                maxLength={status.data?.message_limit ?? 2000}
+                disabled={!enabled || action.busy}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === "Enter" &&
+                    (event.ctrlKey || event.metaKey)
+                  ) {
+                    event.preventDefault();
+                    submit();
+                  }
+                }}
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    className="control min-w-11"
+                    type="button"
+                    disabled
+                    title="Attachments are unavailable in this phase."
+                    aria-label="Attach (off)"
+                  >
+                    <svg
+                      className="sm:hidden"
+                      aria-hidden="true"
+                      viewBox="0 0 24 24"
+                      width="18"
+                      height="18"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                    >
+                      <path
+                        d="m8 12 6-6a4 4 0 0 1 6 6l-9 9a6 6 0 0 1-8-8l10-10"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    <span className="hidden sm:inline">Attach (off)</span>
+                  </button>
+                  <button
+                    className="control min-w-11"
+                    type="button"
+                    disabled
+                    title="Web grounding is unavailable."
+                    aria-label="Web search (off)"
+                  >
+                    <svg
+                      className="sm:hidden"
+                      aria-hidden="true"
+                      viewBox="0 0 24 24"
+                      width="18"
+                      height="18"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                    >
+                      <circle cx="12" cy="12" r="9" />
+                      <path d="M3 12h18M12 3c-5 5-5 13 0 18M12 3c5 5 5 13 0 18" />
+                    </svg>
+                    <span className="hidden sm:inline">Web search (off)</span>
+                  </button>
+                </div>
+                <button
+                  className="control"
+                  data-variant="primary"
+                  type="submit"
+                  disabled={!enabled || busy || !draft.trim()}
+                >
+                  Send <span aria-hidden="true">↑</span>
+                </button>
+              </div>
+            </div>
+            <p className="secondary-text text-xs">
+              Educational preview. Chats stay in your local account and are
+              never sent to Gemini. Live market data, web search and file
+              uploads are unavailable here.
+            </p>
+          </form>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function ContextChip({
+  context,
+  remove,
+}: {
+  context: AiContext;
+  remove: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap gap-2 items-center">
+      <Dialog
+        title="Example company context"
+        trigger={`${context.symbol} · ${context.label}`}
+      >
+        {(close) => (
+          <>
+            <p>
+              {context.label} · {context.exchange} · {context.currency}
+            </p>
+            <p className="secondary-text text-sm">
+              Synthetic example listing. No real market data included.
+            </p>
+            <button type="button" className="control" onClick={close}>
+              Close
+            </button>
+          </>
+        )}
+      </Dialog>
+      <button type="button" className="control" onClick={remove}>
+        Remove context
+      </button>
+    </div>
+  );
+}
+
+function ConversationActions({
+  row,
+  rename,
+  remove,
+  disabled,
+}: {
+  row: Conversation;
+  rename: (title: string) => Promise<void>;
+  remove: () => Promise<void>;
+  disabled: boolean;
+}) {
+  return (
+    <div className="flex flex-wrap gap-2">
+      <Dialog title="Rename conversation" trigger="Rename" disabled={disabled}>
+        {(close) => (
+          <RenameForm
+            title={row.title}
+            save={async (name) => {
+              await rename(name);
+              close();
+            }}
+            close={close}
+          />
+        )}
+      </Dialog>
+      <Dialog title="Delete conversation?" trigger="Delete" disabled={disabled}>
+        {(close) => (
+          <DeleteForm
+            title={row.title}
+            remove={async () => {
+              await remove();
+              close();
+            }}
+            close={close}
+          />
+        )}
+      </Dialog>
+    </div>
+  );
+}
+
+function RenameForm({
+  title,
+  save,
+  close,
+}: {
+  title: string;
+  save: (value: string) => Promise<void>;
+  close: () => void;
+}) {
+  const [name, setName] = useState(title);
+  const action = useAction();
+  return (
+    <form
+      className="space-y-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void action.run(() => save(name.trim()));
+      }}
+    >
+      <Field
+        label="Conversation title"
+        value={name}
+        required
+        maxLength={100}
+        onChange={(event) => setName(event.target.value)}
+      />
+      <Feedback error>{action.error}</Feedback>
+      <div className="flex flex-wrap gap-2">
+        <button className="control" type="button" onClick={close}>
+          Cancel
+        </button>
+        <Submit busy={action.busy} disabled={!name.trim()}>
+          Save
+        </Submit>
+      </div>
+    </form>
+  );
+}
+
+function DeleteForm({
+  title,
+  remove,
+  close,
+}: {
+  title: string;
+  remove: () => Promise<void>;
+  close: () => void;
+}) {
+  const action = useAction();
+  return (
+    <div className="space-y-3">
+      <p className="wrap-anywhere">
+        Delete “{title}” and its messages from your account?
+      </p>
+      <Feedback error>{action.error}</Feedback>
+      <div className="flex flex-wrap gap-2">
+        <button className="control" type="button" onClick={close}>
+          Cancel
+        </button>
+        <button
+          className="control"
+          type="button"
+          data-variant="danger"
+          disabled={action.busy}
+          onClick={() => void action.run(remove)}
+        >
+          Delete conversation
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function MessageCard({
+  row,
+  live,
+  mutable,
+  onEdit,
+  onRegenerate,
+}: {
+  row: AiMessage;
+  live: AiRun | null | undefined;
+  mutable: boolean;
+  onEdit: (text: string) => Promise<void>;
+  onRegenerate: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(row.content);
+  const action = useAction();
+  const result = live ?? row.run;
+  const content = result?.content ?? row.content;
+  const user = row.role === "user";
+  return (
+    <article
+      aria-label={user ? "Your message" : "FinFetch AI response"}
+      className={`rounded-xl p-3 sm:p-4 space-y-2 min-w-0 ${user ? "bg-[var(--neutral-hover)]" : "border shell-divider"}`}
+    >
+      <div className="flex flex-wrap justify-between items-center gap-2">
+        <p className="text-sm font-semibold">{user ? "You" : "FinFetch AI"}</p>
+        <time className="secondary-text text-xs" dateTime={row.created_at}>
+          {new Date(row.created_at).toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          })}
+        </time>
+      </div>
+      {row.context && (
+        <p className="secondary-text text-xs">
+          {row.context.symbol} · {row.context.label} · Synthetic context
+        </p>
+      )}
+      {editing ? (
+        <form
+          className="space-y-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void action.run(async () => {
+              await onEdit(text.trim());
+              setEditing(false);
+            });
+          }}
+        >
+          <label className="block text-sm font-medium">
+            Editing user message
+            <textarea
+              className="field mt-1"
+              rows={3}
+              maxLength={2000}
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+            />
+          </label>
+          <Feedback error>{action.error}</Feedback>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="control"
+              onClick={() => setEditing(false)}
+            >
+              Cancel
+            </button>
+            <Submit busy={action.busy} disabled={!mutable || !text.trim()}>
+              Save &amp; resubmit
+            </Submit>
+          </div>
+        </form>
+      ) : (
+        <p className="whitespace-pre-wrap wrap-anywhere">
+          {content || (isActive(result) ? "Preparing response…" : "")}
+        </p>
+      )}
+      {result?.state === "cancelled" && (
+        <p className="secondary-text text-sm">
+          {content
+            ? "Generation stopped. Partial response preserved."
+            : "Generation stopped. Your question is preserved."}
+        </p>
+      )}
+      {result?.state === "failed" && (
+        <p className="rounded-lg p-3 text-sm bg-[var(--error-bg)] text-[var(--error)]">
+          Could not generate response. Your question is preserved.
+        </p>
+      )}
+      {user ? (
+        !editing && (
+          <button
+            type="button"
+            className="control"
+            data-variant="quiet"
+            disabled={!mutable}
+            onClick={() => {
+              setText(row.content);
+              setEditing(true);
+            }}
+          >
+            Edit &amp; resubmit
+          </button>
+        )
+      ) : (
+        <button
+          type="button"
+          className="control"
+          data-variant="quiet"
+          disabled={!mutable || isActive(result)}
+          onClick={onRegenerate}
+        >
+          {result?.state === "failed" || result?.state === "cancelled"
+            ? "Retry"
+            : "Regenerate"}
+        </button>
+      )}
+    </article>
+  );
+}

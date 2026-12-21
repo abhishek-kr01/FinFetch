@@ -13,7 +13,7 @@ createuser --pwprompt --no-superuser --no-createdb --no-createrole -U postgres f
 createdb -U postgres -O finfetch_app finfetch_v2
 ```
 
-Copy `backend/.env.v2.example` to `backend/.env.v2`. Set `FINFETCH_DATABASE_URL` to the local PostgreSQL connection string using the `postgresql+asyncpg` scheme. URL-encode special characters in the role credentials. Supply hosted secrets through the environment and use TLS where required. V2 reads its dedicated settings file. Preserve the existing local V1 `.env` and any Gemini evaluation key separately. The current backend requires no market data or Gemini credentials.
+Copy `backend/.env.v2.example` to `backend/.env.v2`. Set `FINFETCH_DATABASE_URL` to the local PostgreSQL connection string using the `postgresql+asyncpg` scheme. URL-encode special characters in the role credentials. Supply hosted secrets through the environment and use TLS where required. V2 reads its dedicated settings file. Preserve the existing local V1 `.env` and any Gemini evaluation key separately. The default backend and local fixtures require no market data or Gemini credentials.
 
 Migration `0003_market_catalog` uses PostgreSQL's bundled `btree_gist` extension to prevent overlapping ticker assignments. The V2 database owner can install it during migration. If the migration role lacks `CREATE` on the database, have the V2 database administrator enable the extension first.
 
@@ -167,6 +167,18 @@ uv run --locked python -m finfetch.market.maintenance status
 The read-only command reports aggregate job states, expired leases, pending retries, quota deferrals, sanitized failure categories, provider budget counters and configured source freshness. It does not print job payloads, user information, credentials or provider response bodies. Existing refresh and alert-worker commands process due jobs using their recorded backoff and rights. A failed real calendar revalidation or stale source withholds upcoming dates until the source is checked again.
 
 An explicit `prune-expired-metadata` subcommand removes expired approved-source news, report and event metadata in bounded batches under each row's recorded storage retention. News bookmark references to expired records follow the existing cascade policy. Run this only on the intended disposable V2 pilot database after reviewing the retention scope. The command leaves source grants and financial observation, alert and account records intact. There is no automatic production scheduler or external delivery in this phase.
+
+### Local FinFetch AI conversations (M6A)
+
+Apply the V2 migrations and use a local/test loopback PostgreSQL database, loopback frontend and verified local fixture account. Set `FINFETCH_AUTH_FIXTURES=true` and `FINFETCH_AI_FIXTURES=true` in the ignored V2 settings or process environment. Open FinFetch AI after signing in. Conversation history persists privately in PostgreSQL. Questions, synthetic context, edit/regenerate and streaming are exercised by deterministic educational fixtures. Each account can reserve four runs per minute and 30 per UTC day, with a shared local allowance of 30 per minute and 200 per day. Responses have a 35-second execution deadline and inactive run leases expire after 45 seconds.
+
+Actual user conversations, private files, real financial data and grounding have no external inference path in M6A. The official Google GenAI SDK is installed for an isolated, fixed synthetic probe. Leave `FINFETCH_GEMINI_PROBE_ENABLED=false` until the owner confirms the dedicated Gemini Developer API project's unbilled tier and current quotas. After approval, configure `FINFETCH_GEMINI_API_KEY` and the confirmed `FINFETCH_GEMINI_VERIFIED_RPM`, `FINFETCH_GEMINI_VERIFIED_TPM` and `FINFETCH_GEMINI_VERIFIED_RPD` in the ignored V2 settings. Use the configured Flash-Lite model and explicitly enable the probe. From `backend/`:
+
+```text
+uv run --locked python -m finfetch.ai.provider
+```
+
+The probe sends a fixed non-sensitive question only, reserves one call per rolling 24 hours and reports a boolean result. The provider must have at least 512 input tokens/minute and a positive request allowance. No browser route enables this probe. No billing, grounding, attachment or private conversation transfer is enabled.
 
 ## Verification
 

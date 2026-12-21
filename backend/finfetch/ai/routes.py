@@ -1,0 +1,307 @@
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from datetime import timedelta
+from typing import Annotated, cast
+from uuid import UUID
+
+from anyio import CancelScope
+from fastapi import APIRouter, Header, Query, Request, Response
+from fastapi.responses import StreamingResponse
+from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
+
+from finfetch.ai import service
+from finfetch.ai.contracts import (
+    Ask,
+    ConversationView,
+    History,
+    Rename,
+    RunState,
+    RunView,
+    Status,
+    fixture_context,
+)
+from finfetch.ai.models import ACTIVE_STATES, Run
+from finfetch.ai.provider import FixtureProvider
+from finfetch.identity.models import Account
+from finfetch.identity.security import now
+from finfetch.identity.service import (
+    IdentityError,
+    config,
+    database,
+    fixtures,
+    require_session,
+)
+from finfetch.market.contracts import MarketCode
+from finfetch.market.watchlist_routes import Owner
+
+router = APIRouter(tags=["AI conversations"])
+RequestKey = Annotated[UUID, Header(alias="Idempotency-Key")]
+
+
+def require_fixture(request: Request) -> None:
+    if not config(request).ai_fixtures:
+        raise service.unavailable()
+
+
+@router.get("/ai/status")
+async def status(request: Request, owner: Owner) -> Status:
+    db, account = owner
+    await service.expire(db, account, now())
+    enabled = config(request).ai_fixtures
+    return Status(
+        mode="fixture" if enabled else "off",
+        contexts=[fixture_context("US"), fixture_context("IN")] if enabled else [],
+        active_run=await service.active(db, account),
+    )
+
+
+@router.get("/conversations")
+async def conversations(owner: Owner) -> list[ConversationView]:
+    db, account = owner
+    return await service.list_conversations(db, account)
+
+
+@router.post("/conversations", status_code=201)
+async def new_conversation(request: Request, owner: Owner) -> ConversationView:
+    require_fixture(request)
+    db, account = owner
+    return await service.create(db, account, now())
+
+
+@router.patch("/conversations/{conversation_id}")
+async def rename_conversation(
+    owner: Owner, conversation_id: UUID, body: Rename
+) -> ConversationView:
+    db, account = owner
+    row = await service.owned(db, account, conversation_id)
+    row.title = body.title
+    row.updated_at = now()
+    return ConversationView.model_validate(row)
+
+
+@router.delete("/conversations/{conversation_id}", status_code=204)
+async def delete_conversation(owner: Owner, conversation_id: UUID) -> Response:
+    db, account = owner
+    await db.delete(await service.owned(db, account, conversation_id))
+    return Response(status_code=204)
+
+
+@router.get("/conversations/{conversation_id}")
+async def read_conversation(
+    owner: Owner,
+    conversation_id: UUID,
+    before: UUID | None = None,
+    branch: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 30,
+) -> History:
+    db, account = owner
+    await service.expire(db, account, now())
+    row = await service.owned(db, account, conversation_id)
+    return await service.history(db, row, before, branch, limit)
+
+
+@router.post("/conversations/{conversation_id}/messages", status_code=202)
+async def ask(
+    request: Request, owner: Owner, conversation_id: UUID, body: Ask, key: RequestKey
+) -> RunView:
+    require_fixture(request)
+    db, account = owner
+    await service.expire(db, account, now())
+    row = await service.owned(db, account, conversation_id)
+    return await service.start(db, account, row, key, now(), body=body)
+
+
+@router.post(
+    "/conversations/{conversation_id}/messages/{message_id}/edit", status_code=202
+)
+async def edit(
+    request: Request,
+    owner: Owner,
+    conversation_id: UUID,
+    message_id: UUID,
+    body: Ask,
+    key: RequestKey,
+) -> RunView:
+    require_fixture(request)
+    db, account = owner
+    await service.expire(db, account, now())
+    row = await service.owned(db, account, conversation_id)
+    return await service.start(
+        db, account, row, key, now(), body=body, target=message_id
+    )
+
+
+@router.post(
+    "/conversations/{conversation_id}/messages/{message_id}/regenerate", status_code=202
+)
+async def regenerate(
+    request: Request,
+    owner: Owner,
+    conversation_id: UUID,
+    message_id: UUID,
+    key: RequestKey,
+) -> RunView:
+    require_fixture(request)
+    db, account = owner
+    await service.expire(db, account, now())
+    row = await service.owned(db, account, conversation_id)
+    return await service.start(db, account, row, key, now(), target=message_id)
+
+
+@router.get("/ai/runs/{run_id}")
+async def run_status(owner: Owner, run_id: UUID) -> RunView:
+    db, account = owner
+    await service.expire(db, account, now())
+    return service.run_view(*(await service.get_run(db, account, run_id)))
+
+
+@router.post("/ai/runs/{run_id}/cancel")
+async def cancel(owner: Owner, run_id: UUID) -> RunView:
+    db, account = owner
+    await service.expire(db, account, now())
+    run, response = await service.get_run(db, account, run_id)
+    service.finish(run, "cancelled", now())
+    return service.run_view(run, response)
+
+
+def event(name: str, view: RunView, delta: str | None = None) -> str:
+    data = view.model_dump(mode="json")
+    if delta is not None:
+        data["delta"] = delta
+    return f"id: {view.revision}\nevent: {name}\ndata: {json.dumps(data, ensure_ascii=True)}\n\n"
+
+
+async def checkpoint(
+    request: Request,
+    owner: UUID,
+    run_id: UUID,
+    *,
+    delta: str = "",
+    state: RunState | None = None,
+    code: str | None = None,
+) -> RunView:
+    async with database(request).sessions.begin() as db:
+        account, _ = await require_session(request, db, lock=True)
+        if account.id != owner:
+            raise service.missing()
+        await service.expire(db, owner, now())
+        run, response = await service.get_run(db, owner, run_id)
+        if run.state == "running":
+            if delta:
+                candidate = response.content + delta
+                if len(candidate.encode("utf-8")) > service.MAX_OUTPUT_BYTES:
+                    service.finish(run, "failed", now(), "output_limit")
+                else:
+                    response.content = candidate
+                    run.revision += 1
+            if state:
+                service.finish(run, state, now(), code)
+        return service.run_view(run, response)
+
+
+async def interrupted(request: Request, owner: UUID, run_id: UUID) -> None:
+    # This can run after browser disconnect or sign-out. It only closes the
+    # already claimed run and cannot revive a cancelled/deleted record.
+    with CancelScope(shield=True):
+        try:
+            async with asyncio.timeout(3), database(request).sessions.begin() as db:
+                # Use the same account lock as cancellation and stream checkpoints.
+                await db.scalar(
+                    select(Account.id).where(Account.id == owner).with_for_update()
+                )
+                await db.execute(
+                    update(Run)
+                    .where(
+                        Run.owner_id == owner, Run.id == run_id, Run.state == "running"
+                    )
+                    .values(
+                        state="failed",
+                        failure_code="interrupted",
+                        finished_at=now(),
+                        revision=Run.revision + 1,
+                    )
+                )
+        except (TimeoutError, SQLAlchemyError):
+            # Its fixed lease will be expired by the next authorized read/start.
+            pass
+
+
+async def stream(
+    request: Request,
+    owner: UUID,
+    run_id: UUID,
+    initial: RunView,
+    context: list[tuple[str, str]],
+    summary: str,
+    context_market: MarketCode | None,
+) -> AsyncIterator[str]:
+    try:
+        yield event("run_started", initial)
+        async with asyncio.timeout(service.STREAM_SECONDS):
+            async for delta in FixtureProvider().stream(
+                context, summary, context_market
+            ):
+                view = await checkpoint(request, owner, run_id, delta=delta)
+                if view.state != "running":
+                    yield event(view.state, view)
+                    return
+                yield event("text_delta", view, delta)
+        result = await checkpoint(request, owner, run_id, state="completed")
+        yield event(result.state, result)
+    except IdentityError:
+        # Session revoked or conversation deleted; do not send any more content.
+        return
+    except Exception:
+        try:
+            result = await checkpoint(
+                request, owner, run_id, state="failed", code="generation_failed"
+            )
+            yield event(result.state, result)
+        except (IdentityError, SQLAlchemyError):
+            return
+    finally:
+        await interrupted(request, owner, run_id)
+
+
+@router.get("/ai/runs/{run_id}/stream")
+async def run_stream(request: Request, run_id: UUID) -> StreamingResponse:
+    fixtures(request)
+    context: list[tuple[str, str]] = []
+    summary = ""
+    context_market: MarketCode | None = None
+    claimed = False
+    async with database(request).sessions.begin() as db:
+        account, _ = await require_session(request, db, lock=True)
+        owner = account.id
+        await service.expire(db, owner, now())
+        run, response = await service.get_run(db, owner, run_id)
+        if run.state == "queued":
+            if not config(request).ai_fixtures:
+                service.finish(run, "failed", now(), "ai_unavailable")
+            else:
+                rows = await service.messages(db, run.conversation_id)
+                context, summary = service.input_history(rows, run.prompt_id)
+                context_market = cast(
+                    MarketCode | None,
+                    next(row.context_market for row in rows if row.id == run.prompt_id),
+                )
+                run.state = "running"
+                run.revision += 1
+                run.expires_at = now() + timedelta(seconds=service.LEASE_SECONDS)
+                claimed = True
+        initial = service.run_view(run, response)
+
+    async def snapshot() -> AsyncIterator[str]:
+        yield event(
+            "snapshot" if initial.state in ACTIVE_STATES else initial.state, initial
+        )
+
+    return StreamingResponse(
+        stream(request, owner, run_id, initial, context, summary, context_market)
+        if claimed
+        else snapshot(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"},
+    )

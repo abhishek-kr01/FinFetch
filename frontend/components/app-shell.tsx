@@ -30,6 +30,7 @@ const researchDestinations: readonly Destination[] = [
   "explore",
   "watchlists",
   "news",
+  "ai",
 ];
 
 export function SearchCompaniesButton() {

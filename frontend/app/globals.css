@@ -236,6 +236,15 @@
     font-weight: 600;
   }
 
+  .ai-history-item:hover {
+    background: var(--neutral-hover);
+  }
+
+  .ai-history-item[aria-current="true"] {
+    background: var(--selected);
+    color: var(--brand);
+  }
+
   .selectable-control:has(input:checked),
   .company-selection[aria-current="page"] {
     border-color: var(--brand);

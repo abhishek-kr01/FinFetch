@@ -35,6 +35,7 @@ const config = {
       { source: "/account/:path*", headers },
       { source: "/settings", headers },
       { source: "/notifications", headers },
+      { source: "/ai", headers },
       {
         source: "/:path*",
         headers: [

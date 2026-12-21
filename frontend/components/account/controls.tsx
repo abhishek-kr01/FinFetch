@@ -144,6 +144,7 @@ export function Dialog({
   primary = false,
   disabled = false,
   triggerLabel,
+  drawer = false,
   children,
 }: {
   title: string;
@@ -151,6 +152,7 @@ export function Dialog({
   primary?: boolean;
   disabled?: boolean;
   triggerLabel?: string;
+  drawer?: boolean;
   children: (close: () => void) => ReactNode;
 }) {
   const label = useId();
@@ -181,6 +183,7 @@ export function Dialog({
         id={dialogId}
         ref={ref}
         className="shell-dialog"
+        data-drawer={drawer ? "" : undefined}
         aria-labelledby={label}
         onClose={(event) => {
           if (event.target === event.currentTarget) setOpen(false);

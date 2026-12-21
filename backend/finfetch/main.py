@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request
 from pydantic import ValidationError
 from starlette.responses import JSONResponse
 
+from finfetch.ai.routes import router as ai
 from finfetch.api.calculator_routes import register_calculators
 from finfetch.api.routes import api, root_health
 from finfetch.db import Database
@@ -68,6 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(news, prefix="/api/v1")
     app.include_router(disclosures, prefix="/api/v1")
     app.include_router(alerts, prefix="/api/v1")
+    app.include_router(ai, prefix="/api/v1")
     register_calculators(app)
     app.include_router(root_health, include_in_schema=False)
     return app

@@ -1,0 +1,119 @@
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+
+from finfetch.market.contracts import MarketCode
+from finfetch.market.fixtures import LISTINGS
+
+RunState = Literal["queued", "running", "completed", "failed", "cancelled"]
+Mode = Literal["off", "fixture"]
+Title = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)
+]
+Prompt = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
+]
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Rename(Input):
+    title: Title
+
+    @field_validator("title")
+    @classmethod
+    def plain_title(cls, value: str) -> str:
+        if any(ord(char) < 32 for char in value):
+            raise ValueError("Use a single-line title.")
+        return value
+
+
+class Ask(Input):
+    content: Prompt
+    context_market: MarketCode | None = None
+
+    @field_validator("content")
+    @classmethod
+    def bounded_text(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 6000 or any(
+            ord(char) < 32 and char not in "\n\t\r" for char in value
+        ):
+            raise ValueError("Use a bounded plain-text question.")
+        return value
+
+
+class ContextReference(BaseModel):
+    market: MarketCode
+    instrument_id: UUID
+    label: str
+    symbol: str
+    exchange: str
+    currency: str
+    data_mode: Literal["synthetic"] = "synthetic"
+
+
+def fixture_context(market: MarketCode) -> ContextReference:
+    row = LISTINGS[market][1 if market == "US" else 0]
+    return ContextReference(
+        market=market,
+        instrument_id=row.instrument_id,
+        label=row.issuer_name,
+        symbol=row.symbol,
+        exchange=row.exchange_mic,
+        currency=row.currency,
+    )
+
+
+class ConversationView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class RunView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    conversation_id: UUID
+    prompt_id: UUID
+    response_id: UUID
+    state: RunState
+    failure_code: str | None
+    created_at: datetime
+    finished_at: datetime | None
+    revision: int
+    content: str
+    mode: Literal["fixture"] = "fixture"
+
+
+class MessageView(BaseModel):
+    id: UUID
+    role: Literal["user", "assistant"]
+    content: str
+    created_at: datetime
+    parent_id: UUID | None
+    replaces_id: UUID | None
+    context: ContextReference | None
+    run: RunView | None
+
+
+class History(BaseModel):
+    conversation: ConversationView
+    messages: list[MessageView]
+    next_before: UUID | None = None
+    branch: UUID | None = None
+
+
+class Status(BaseModel):
+    mode: Mode
+    contexts: list[ContextReference] = Field(default_factory=list)
+    active_run: RunView | None = None
+    message_limit: int = 2000
+    live_inference: Literal[False] = False
+    attachments: Literal[False] = False
+    grounding: Literal[False] = False

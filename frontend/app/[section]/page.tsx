@@ -3,7 +3,7 @@ import { AppShell } from "@/components/app-shell";
 import { destinations } from "@/components/shell-navigation";
 
 const restricted = destinations.filter(
-  (item) => !item.guest && item.id !== "watchlists",
+  (item) => !item.guest && item.id !== "watchlists" && item.id !== "ai",
 );
 
 export const dynamicParams = false;
