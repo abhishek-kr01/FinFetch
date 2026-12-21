@@ -9,13 +9,16 @@ from typing import cast
 import httpx
 from sqlalchemy import delete, literal, or_, select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from finfetch.db import Database, Job
 from finfetch.market.budget import RequestLimits, reserve_request
 from finfetch.market.contracts import MarketCode, Operation, Right
 from finfetch.market.ingestion import (
+    LEASE_DURATION,
     MAX_ATTEMPTS,
+    LeaseExpired,
     Outcome,
     claim,
     database_time,
@@ -211,17 +214,42 @@ async def store_headlines(
         )
         if len(existing) > 1:
             # Do not merge distinct publisher items when identifiers disagree.
+            invalid_items += 1
             continue
+        if existing:
+            previous = existing[0]
+            if (
+                previous.canonical_url != row.canonical_url
+                or (
+                    previous.source_article_id is not None
+                    and row.source_id is not None
+                    and previous.source_article_id != row.source_id
+                )
+                or previous.published_date != row.published_date
+                or (
+                    previous.published_at is not None
+                    and row.published_at is not None
+                    and previous.published_at != row.published_at
+                )
+            ):
+                # Reject conflicting identities and publication times. Leave
+                # the previous record eligible only within its original rights.
+                invalid_items += 1
+                continue
         item = existing[0] if existing else NewsItem(dataset_id=source.scope.dataset_id)
         item.rights_version = storage.version
-        item.source_article_id = row.source_id
+        item.source_article_id = (
+            (item.source_article_id or row.source_id) if existing else row.source_id
+        )
         item.canonical_url = row.canonical_url
         item.headline = row.title
         item.publisher = source.publisher
         item.category = row.category
         item.sector = row.sector
         item.published_date = row.published_date
-        item.published_at = row.published_at
+        item.published_at = (
+            (item.published_at or row.published_at) if existing else row.published_at
+        )
         item.retrieved_at = now
         if not existing:
             db.add(item)
@@ -395,25 +423,52 @@ async def run_source[T](
         )
         if blocked:
             job.run_at = blocked
-            release(job, "pending", "provider_budget")
+            release(job, "pending", job.failure_code or "provider_budget")
             return "deferred"
         job.attempts += 1
+        job.lease_until = now + LEASE_DURATION
     try:
         batch = await fetch(now)
     except ProviderError as exc:
         return await record_failure(database, lease, source.provider, exc, kind=kind)
-    async with database.sessions.begin() as db:
-        job = await owned_job(db, lease, kind=kind)
-        if job is None:
-            return "lease_lost"
-        try:
-            async with db.begin_nested():
-                await persist(db, batch, version)
-        except CatalogUnavailable:
-            release(job, "failed", "rights_unavailable")
-            return "failed"
-        release(job, "succeeded")
-        return "succeeded"
+    try:
+        async with database.sessions.begin() as db:
+            job = await owned_job(db, lease, kind=kind)
+            if job is None:
+                return "lease_lost"
+            try:
+                async with db.begin_nested():
+                    await persist(db, batch, version)
+                    # A slow or blocked database transaction must not commit a
+                    # result after its lease expires.
+                    if (
+                        job.lease_until is None
+                        or job.lease_until <= await database_time(db)
+                    ):
+                        raise LeaseExpired
+            except CatalogUnavailable:
+                release(job, "failed", "rights_unavailable")
+                return "failed"
+            release(job, "succeeded")
+            return "succeeded"
+    except LeaseExpired:
+        return "lease_lost"
+    except IntegrityError:
+        return await record_failure(
+            database,
+            lease,
+            source.provider,
+            ProviderError("invalid_source_metadata"),
+            kind=kind,
+        )
+    except SQLAlchemyError:
+        return await record_failure(
+            database,
+            lease,
+            source.provider,
+            ProviderError("source_storage_retry", retryable=True),
+            kind=kind,
+        )
 
 
 async def seed_fixture(

@@ -317,12 +317,22 @@ async def run_one(
                     revalidate=True,
                     feed_scope=SEC_FEED,
                 )
+            if job.lease_until is None or job.lease_until <= await database_time(db):
+                raise LeaseExpired
             release(job, "succeeded")
         return "succeeded"
     except BudgetDeferred:
         return "deferred"
     except LeaseExpired:
         return "lease_lost"
+    except SQLAlchemyError:
+        return await record_failure(
+            database,
+            lease,
+            PROVIDER,
+            ProviderError("sec_storage_retry", retryable=True),
+            kind=KIND,
+        )
     except (ProviderError, CatalogUnavailable, InvalidFinancialData) as failure:
         error = (
             failure

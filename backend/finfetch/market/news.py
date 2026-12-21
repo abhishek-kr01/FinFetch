@@ -99,7 +99,12 @@ async def eligibility(
 
 
 async def source_status(
-    db: AsyncSession, source: NewsSource, now: datetime, allowed: bool
+    db: AsyncSession,
+    source: NewsSource,
+    now: datetime,
+    allowed: bool,
+    *,
+    retained_since: datetime | None = None,
 ) -> SourceStatus:
     status = SourceStatus(
         publisher=source.publisher,
@@ -109,7 +114,11 @@ async def source_status(
     if not allowed:
         return status
     state = await db.get(NewsSourceState, source.scope.dataset_id)
-    if state:
+    if (
+        state
+        and state.last_success_at <= now
+        and (retained_since is None or state.last_success_at > retained_since)
+    ):
         status.last_success_at = state.last_success_at
         status.invalid_items = state.invalid_items
         status.status = (
@@ -118,16 +127,30 @@ async def source_status(
             else "stale"
         )
     if not source.synthetic:
+        # A newly queued retry must not mask the last known fetch failure.
+        # Budget deferrals spend no request and do not alone imply an outage.
+        failed_lease = and_(
+            Job.state == "running",
+            or_(Job.lease_until.is_(None), Job.lease_until <= now),
+        )
         job = await db.scalar(
             select(Job)
             .where(
                 Job.kind == source.job_kind,
                 Job.payload["dataset_id"].as_string() == str(source.scope.dataset_id),
+                or_(
+                    Job.state.in_(("succeeded", "failed")),
+                    and_(
+                        Job.failure_code.is_not(None),
+                        Job.failure_code != "provider_budget",
+                    ),
+                    failed_lease,
+                ),
             )
             .order_by(Job.job_key.desc())
             .limit(1)
         )
-        if job and (job.state == "failed" or job.failure_code is not None):
+        if job and job.state != "succeeded":
             status.status = "failed"
     return status
 
@@ -162,7 +185,14 @@ async def page(
     source_by = {}
     for source in selected:
         allowed = await eligibility(db, settings, source, now, view != "all")
-        if allowed is not None:
+        status = await source_status(
+            db,
+            source,
+            now,
+            allowed is not None,
+            retained_since=allowed[1] if allowed else None,
+        )
+        if allowed is not None and status.last_success_at is not None:
             version, retained = allowed
             conditions.append(
                 and_(
@@ -172,7 +202,6 @@ async def page(
                     NewsItem.retrieved_at <= now,
                 )
             )
-        status = await source_status(db, source, now, allowed is not None)
         result.sources.append(status)
         status_by[source.scope.dataset_id] = status
         source_by[source.scope.dataset_id] = source
@@ -322,7 +351,12 @@ async def page(
                 published_date=row.published_date,
                 published_at=row.published_at,
                 retrieved_at=row.retrieved_at,
-                source_status=status_by[row.dataset_id].status,
+                source_status=(
+                    "stale"
+                    if status_by[row.dataset_id].status == "fresh"
+                    and now - row.retrieved_at > timedelta(hours=source.freshness_hours)
+                    else status_by[row.dataset_id].status
+                ),
                 companies=tags.get(row.id, []),
                 bookmarked=row.id in saved,
             )

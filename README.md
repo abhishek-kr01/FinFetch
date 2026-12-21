@@ -156,6 +156,18 @@ Step 1 establishes a baseline and step 2 crosses the example threshold. Steps 3â
 
 The inbox is accessible through the signed-in Notifications control. Live equity price monitoring, issuer-event reminders and external email delivery remain gated. [M5C status](docs/PROJECT_STATUS.md#m5c-basic-alerts-and-notifications-implementation)
 
+### Local M5 failure diagnostics
+
+From `backend/`, with V2 configured for a disposable local/test loopback PostgreSQL database:
+
+```text
+uv run --locked python -m finfetch.market.maintenance status
+```
+
+The read-only command reports aggregate job states, expired leases, pending retries, quota deferrals, sanitized failure categories, provider budget counters and configured source freshness. It does not print job payloads, user information, credentials or provider response bodies. Existing refresh and alert-worker commands process due jobs using their recorded backoff and rights. A failed real calendar revalidation or stale source withholds upcoming dates until the source is checked again.
+
+An explicit `prune-expired-metadata` subcommand removes expired approved-source news, report and event metadata in bounded batches under each row's recorded storage retention. News bookmark references to expired records follow the existing cascade policy. Run this only on the intended disposable V2 pilot database after reviewing the retention scope. The command leaves source grants and financial observation, alert and account records intact. There is no automatic production scheduler or external delivery in this phase.
+
 ## Verification
 
 From `backend/`, run:

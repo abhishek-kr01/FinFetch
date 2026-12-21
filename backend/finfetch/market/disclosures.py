@@ -144,15 +144,20 @@ async def page(
         if not enabled(settings, source):
             continue
         allowed = await eligibility(db, settings, source, now, watchlist_id is not None)
-        state = await source_status(db, source, now, allowed is not None)
+        state = await source_status(
+            db,
+            source,
+            now,
+            allowed is not None,
+            retained_since=allowed[1] if allowed else None,
+        )
         result.sources.append(state)
         if allowed is None or state.last_success_at is None:
             continue
         # A failed schedule revalidation may mean its dates changed. Withhold
         # the real schedule until the original source can be checked again.
-        if capability == "events" and not source.synthetic and state.status == "failed":
+        if capability == "events" and not source.synthetic and state.status != "fresh":
             continue
-        any_allowed = True
         version, retained = allowed
         dataset_id = source.scope.dataset_id
         if capability == "reports":
@@ -183,6 +188,20 @@ async def page(
                 )
             )
             observations = list(events)
+        if not observations:
+            state.status = "unavailable"
+            continue
+        if (
+            capability == "events"
+            and not source.synthetic
+            and any(
+                now - row.revalidated_at > timedelta(hours=source.freshness_hours)
+                for row in observations
+            )
+        ):
+            state.status = "stale"
+            continue
+        any_allowed = True
         for row in observations:
             listings = [
                 item

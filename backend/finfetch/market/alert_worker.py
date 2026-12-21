@@ -22,6 +22,7 @@ from finfetch.market.financial_store import CAPABILITY, store_financial_batch
 from finfetch.market.fixtures import LISTINGS, SyntheticCatalog
 from finfetch.market.ingestion import (
     MAX_ATTEMPTS,
+    LeaseExpired,
     Outcome,
     claim,
     database_time,
@@ -302,6 +303,8 @@ async def run_one(database: Database, settings: Settings) -> Outcome:
                     await alerts.evaluate(
                         Research(db, settings, market, now), rule, observation
                     )
+            if job.lease_until is None or job.lease_until <= await database_time(db):
+                raise LeaseExpired
             if len(targets) > BATCH_LIMIT:
                 job.payload = {**job.payload, "cursor": str(chunk[-1].id)}
                 job.attempts = 0
@@ -309,6 +312,8 @@ async def run_one(database: Database, settings: Settings) -> Outcome:
             else:
                 release(job, "succeeded")
             return "succeeded"
+    except LeaseExpired:
+        return "lease_lost"
     except SQLAlchemyError:
         async with database.sessions.begin() as db:
             job = await owned_job(db, lease, kind=KIND)

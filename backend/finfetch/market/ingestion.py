@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from finfetch.db import Database, Job
@@ -340,4 +340,12 @@ async def run_one(
     except ProviderError as exc:
         return await record_failure(database, lease, adapter.key, exc)
 
-    return await complete(database, settings, lease, request, grant, snapshot)
+    try:
+        return await complete(database, settings, lease, request, grant, snapshot)
+    except SQLAlchemyError:
+        return await record_failure(
+            database,
+            lease,
+            adapter.key,
+            ProviderError("catalog_storage_retry", retryable=True),
+        )

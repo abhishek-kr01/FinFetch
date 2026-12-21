@@ -1,8 +1,8 @@
 # FinFetch V2 project status
 
-**Updated 20 December 2026**
+**Updated 21 December 2026**
 
-M0A, M0B, M1A–M1D, M2, M3 and M4 are accepted for local development. M5A News is accepted and published on GitHub `dev` at `008c52f`. M5B Reports and Events is accepted and published at `451ee73`. M5C Basic Alerts and Notifications is implemented locally using approved designs and awaits review. Public data activation, security and production gates remain open.
+M0A, M0B, M1A–M1D, M2, M3 and M4 are accepted for local development. M5A News, M5B Reports and Events, and M5C Basic Alerts and Notifications are accepted and published on GitHub `dev` through `66b4a26`. M5D reliability work and M5 closure are owner-approved; publication of dev and M6 planning are authorized. Public data activation, security and production gates remain open.
 
 ## Source of truth
 
@@ -29,7 +29,7 @@ M0A, M0B, M1A–M1D, M2, M3 and M4 are accepted for local development. M5A News 
 | M3 · Core research | Closed locally on `dev` with synthetic US and India coverage. | [M3 closure review](#m3-closure-review) · [Correction results](#m3-closure-corrections) · [data-readiness review](#m3-data-readiness-review). |
 | Pre-M4A · SEC EDGAR fundamentals pilot | Owner-approved and committed locally as `c6851ec`. | [Pilot scope, live evidence, India path and release gates](#pre-m4a-sec-edgar-fundamentals-pilot). |
 | M4 · Research tools | M4A–M4D accepted and published on `dev` through `177d1d9`. | [M4 closure review](#m4-closure-review) · [M4D verification](#m4d-calculators-implementation). |
-| M5 · News, events and alerts | M5A and M5B accepted and published through `451ee73`. M5C implemented locally, awaiting owner review. M5D pending. | [M5A implementation](#m5a-news-implementation) · [M5B implementation](#m5b-reports-and-events-implementation) · [M5C implementation](#m5c-basic-alerts-and-notifications-implementation). |
+| M5 · News, events and alerts | M5A–M5C accepted and published through `66b4a26`. M5D and local M5 closure accepted; publication authorized. | [M5A implementation](#m5a-news-implementation) · [M5B implementation](#m5b-reports-and-events-implementation) · [M5C implementation](#m5c-basic-alerts-and-notifications-implementation) · [M5D closure review](#m5d-failure-handling-and-m5-closure-review). |
 | M6 · AI | Pending | Validated free Gemini capabilities, permissions and privacy. |
 | M7 · Library and admin | Pending | Owned research, file lifecycle and operations contracts. |
 | M8 · Release | Pending | Accepted M0–M7 and explicit approval to deploy and publish. |
@@ -980,6 +980,39 @@ Use the current data-use grants for storage, private display and derived computa
 - npm audit reported zero vulnerabilities, pip-audit reported no known vulnerabilities, and the redacted local workspace scan found no leaks. No dependencies or live settings were added. Historical V1 remediation remains open.
 
 **Review gate.** The owner accepted M5C and its verification results, authorized its commit and push on `dev`, and approved M5D failure handling. Final review and the redacted workspace scan passed. The source-specific retention window restricts access to eligible observation context. Physical retention housekeeping and broader failure monitoring remain M5D/release work. M5D will stop for closure review before any commit or M6 work.
+
+**Publication and hosted verification.** Committed and pushed `66b4a269670b430d23ced82af83e160c9b26e4fc` as a fast-forward of remote `dev` from `451ee73`. Verified remote `dev` and remote `main` before and after the push; remote `main` remained at `cf3ffdea948e3e98711050abc902060e07a9fdfd`. The M5C hosted V2 foundation job passed in 3m 23s, including PostgreSQL migration, backend and frontend checks, build, Chromium, dependency auditing and redacted workspace/V2 history scans. No deployment was performed. [Passing GitHub Actions run](https://github.com/abhishek-kr01/FinFetch/actions/runs/50668431106)
+
+## M5D Failure handling and M5 closure review
+
+**Authorization and scope.** The owner approved M5C publication and M5D. Reviewed PRD NEWS/EVT/AL, TRD §§11, 14 and TR-JOB-01/TR-USER-01, System Design §§8, 10 and 15, and roadmap M5 exit criteria. M5D uses the established jobs, lease, retry/budget, source-rights and account services. Existing UI states accommodate these changes, so no new screens or Stitch pass were required.
+
+### Implemented reliability corrections
+
+| Finding | Resolution |
+| --- | --- |
+| Persisting a previously fetched source response after lease expiry or a storage failure could obscure the actual worker outcome. | Renew the source lease after quota reservation and fence completion within the persistence transaction. Roll back invalid writes and expired leases; classify metadata integrity failures as terminal, record bounded storage retries with safe codes, and reuse the existing retry mechanism. Catalog and SEC worker completions also record storage failures; alert evaluation rolls back if its lease expires. |
+| A newly queued refresh could hide a previous failure. | Source status considers the most recent meaningful job outcome including expired leases. Budget deferrals alone do not imply provider failure, and a new pending attempt preserves an unresolved failure until verified success. Provider counters and backoff remain shared between the relevant news/report/event workers, with no extra fetch per user. |
+| An unrelated successful feed refresh could label an older headline as fresh. | Apply freshness to each retained headline as well as the source. Preserve original publication time/precision and identity across refresh, reject conflicting identifiers or publication dates, and report invalid-record counts. Date-only publication may gain verified exact precision when the date agrees. |
+| A previously stored upcoming schedule could outlive its revalidation evidence. | Real event schedules are withheld when the source or its retained schedule metadata is stale, failed or unavailable. Report and news cache access still requires current version, display, storage/cache entitlements and retention. Preserve original source times, distinct revisions and safe links. |
+| Failures and expired content were difficult to inspect without raw database/job access. | Added the local `finfetch.market.maintenance status` read-only command for safe aggregate job state, retries, expired leases, sanitized failure reasons, provider budget and source status. Added explicit bounded expired news/report/event metadata housekeeping based on recorded storage term; oldest event revisions are cleaned first to prevent resurrection. No new infrastructure, schema or dependency. See [local setup](../README.md#local-m5-failure-diagnostics). |
+
+### M5 closure assessment
+
+| Milestone | Evidence and release disposition |
+| --- | --- |
+| M5A News | Authorized first-party Fed/RBI headline metadata pilots and US/India synthetic coverage; attributed links, deduplication, source/date and private watchlist/bookmark contracts. Live broad company/market news, excerpts, redistribution and AI rights remain independently gated. |
+| M5B Reports and Events | Bounded SEC 10-K/10-Q metadata for verified US issuers and specifically verified Fed/RBI meeting windows; date precision, revisions, retained rights and withholding on unverified schedules. Wider India issuer reporting, NVIDIA filing metadata validation, schedule change monitoring, and real issuer-linked events remain pending. |
+| M5C Alerts and Notifications | Price/percentage crossings, reset/re-arm, owned inbox, read/unread, replay prevention and deletion lifecycle are exercised locally using labeled fixture observations. Real price and event rules and external email delivery require verified data/permission and provider activation. |
+| M5D Failure handling | Local diagnostic and bounded cleanup interfaces, source-specific failure injection/recovery, freshness safeguards and notification transaction replay verification. Operations on live infrastructure still require setup and permission. No external calls or actual data cleanup occurred in the user's database. |
+
+### Verification
+
+- Isolated PostgreSQL 17 migration through `0013_alerts` and `alembic check` passed with no schema drift. The final backend regression suite passed **158 tests** (58.84s), including four new M5D integration tests. In those tests, mock HTTP 429 and Retry-After throttled the news and calendar workers through their shared provider budget, the other provider remained independent, 403 failed permanently, 503 exhausted five bounded attempts, and reclaimed expired leases recovered. Injected storage failure rolled back source state and retried. Stale source and stale individual schedule records were withheld, conflicting publication time was rejected, expired metadata was pruned in the scratch database, and recorded source state and per-item freshness remained accurate. An injected failure after alert notification insertion rolled back both notification and evaluation state. Retry and a simulated reclaimed acknowledgement produced exactly one notification. Existing tests cover minute/day and backfill limits, rights revocation, invalid dates, cross-user access and both markets' alert rules. The existing Starlette TestClient deprecation warning remains.
+- Backend Ruff lint/format and strict mypy (91 source files) passed. Frontend ESLint, Prettier, TypeScript, production build and **8 Vitest tests** passed. The complete local Chromium suite passed **50 tests** (51.5s) against production Next.js, local FastAPI and isolated PostgreSQL, preserving existing responsive and accessibility coverage. The local diagnostic CLI also completed on that fresh database and correctly reported no jobs, no configured feeds, no reserved budgets and external email disabled.
+- npm audit reported zero vulnerabilities, pip-audit found no known vulnerabilities and the redacted workspace scan of 209 publishable files found no leaks. No changes to dependency manifests, lockfiles, API schema, live credentials or frontend application code. No hosted CI for uncommitted M5D changes.
+
+**Closure disposition.** M5D is internal reliability work and remains uncommitted on local `dev`, matching remote M5C HEAD `66b4a26` plus reviewed working-tree changes. M5 meets its local development exit criteria under the existing fixture and bounded-pilot scope. All M0A and M0B release gates remain open, with existing public data, live mail/OAuth, verified staging, Gemini grounding/private AI handling, and V1 credential/session/history dispositions. Production scheduling, actual retry of live email, full physical retention housekeeping for financial observations and durable notification history, and production backup/restore remain release work. The owner accepted M5D and M5 closure and authorized the M5D commit and push on dev. M6 discovery and design preparation are authorized; implementation requires separate approval.
 
 ## Phase update format
 
