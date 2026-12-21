@@ -1,6 +1,8 @@
 """Local educational fixtures and an isolated, explicitly gated native SDK probe."""
 
+import argparse
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
@@ -8,8 +10,11 @@ from google import genai
 from google.genai import types
 from sqlalchemy.dialects.postgresql import insert
 
+from finfetch.ai import research_tools, tool_loop
 from finfetch.ai.contracts import fixture_context
 from finfetch.ai.models import Usage
+from finfetch.ai.research_context import CalculatorContext, ResearchContext
+from finfetch.calculators import CagrInput
 from finfetch.db import Database
 from finfetch.market.contracts import MarketCode
 from finfetch.settings import Settings
@@ -97,14 +102,16 @@ def client_for(settings: Settings) -> genai.Client:
     )
 
 
-async def synthetic_probe(settings: Settings, database: Database) -> str:
-    """Owner-only local experiment; no browser-supplied prompt or context can enter."""
+async def reserve_probe(
+    settings: Settings, database: Database, requests: int, tokens: int
+) -> None:
     if (
         not settings.gemini_probe_enabled
         or settings.app_env not in ("local", "test")
         or settings.database.host not in ("localhost", "127.0.0.1", "::1")
-        or min(settings.gemini_verified_rpm, settings.gemini_verified_rpd) < 1
-        or settings.gemini_verified_tpm < PROBE_RESERVED_INPUT_TOKENS
+        or settings.database.query
+        or min(settings.gemini_verified_rpm, settings.gemini_verified_rpd) < requests
+        or settings.gemini_verified_tpm < tokens
     ):
         raise ValueError(
             "Gemini probe requires owner-verified unbilled project quotas."
@@ -127,13 +134,17 @@ async def synthetic_probe(settings: Settings, database: Database) -> str:
         )
         row = await db.get(Usage, "gemini_probe", with_for_update=True)
         assert row is not None
-        # A single call over a rolling 24 hours is deliberately below any confirmed
-        # positive RPM/RPD, including across Pacific midnight or a process restart.
+        # Reserve the whole probe conservatively across process restarts.
         if row.day_requests and at < row.day_start + timedelta(days=1):
             raise ValueError("Synthetic probe budget is exhausted.")
         row.minute_start = row.day_start = at
-        row.minute_requests = row.day_requests = 1
-        row.minute_tokens = row.day_tokens = PROBE_RESERVED_INPUT_TOKENS
+        row.minute_requests = row.day_requests = requests
+        row.minute_tokens = row.day_tokens = tokens
+
+
+async def synthetic_probe(settings: Settings, database: Database) -> str:
+    """Owner-only experiment with fixed, non-sensitive input."""
+    await reserve_probe(settings, database, 1, PROBE_RESERVED_INPUT_TOKENS)
     async with asyncio.timeout(30), client_for(settings).aio as client:
         result = ""
         chunks = await client.models.generate_content_stream(
@@ -154,21 +165,94 @@ async def synthetic_probe(settings: Settings, database: Database) -> str:
         return result
 
 
-async def probe() -> None:
+async def financial_probe(settings: Settings, database: Database) -> bool:
+    """Two native turns for one invented calculation, with no access to user data."""
+    await reserve_probe(settings, database, 2, 16_384)
+    ctx = CalculatorContext(
+        kind="cagr",
+        inputs=CagrInput.model_validate(
+            {
+                "currency": "USD",
+                "starting_value": "100",
+                "ending_value": "125",
+                "years": "1",
+            }
+        ),
+    )
+    # Only the fixed context above can reach the read-only dispatcher.
+    initial = types.Content(
+        role="user",
+        parts=[
+            types.Part(
+                text=(
+                    "Use the calculate function once with this exact hypothetical context: "
+                    + json.dumps(ctx.model_dump(mode="json"))
+                    + ". Then finish the response without requesting another function."
+                )
+            )
+        ],
+    )
+    used = 0
+    async with asyncio.timeout(35), client_for(settings).aio as client:
+
+        async def before_turn() -> None:
+            nonlocal used
+            if used >= 2:
+                raise tool_loop.ToolLimit
+            used += 1
+
+        async def turn(history: list[types.Content]) -> types.Content:
+            config = tool_loop.native_config({"calculate"})
+            contents = [initial, *history]
+            if (
+                sum(
+                    len(item.model_dump_json(exclude_none=True).encode())
+                    for item in contents
+                )
+                + len(config.model_dump_json(exclude_none=True).encode())
+                > 8192
+            ):
+                raise tool_loop.ToolLimit
+            response = await client.models.generate_content(
+                model=settings.gemini_model, contents=contents, config=config
+            )
+            if not response.candidates or response.candidates[0].content is None:
+                raise tool_loop.ToolLimit
+            return response.candidates[0].content
+
+        async def calculate(context: ResearchContext) -> research_tools.Result:
+            if not isinstance(context, CalculatorContext):
+                raise research_tools.ToolUnavailable
+            return research_tools.hypotheticals(context)
+
+        outcomes = await tool_loop.drive(turn, calculate, ctx, before_turn=before_turn)
+        return bool(
+            outcomes and used == 2 and "25%" in tool_loop.display(outcomes[0].result)
+        )
+
+
+async def probe(*, tools: bool = False) -> None:
     settings = Settings.load()
     database = Database(settings.database)
     try:
         if not await database.ready():
             raise ValueError("V2 database schema is unavailable.")
-        result = await synthetic_probe(settings, database)
-        print("Synthetic probe returned an educational response:", "25%" in result)
+        passed = (
+            await financial_probe(settings, database)
+            if tools
+            else "25%" in await synthetic_probe(settings, database)
+        )
+        print("Synthetic probe returned the expected result:", passed)
     finally:
         await database.close()
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--financial-tools", action="store_true")
+    args = parser.parse_args()
     try:
-        asyncio.run(probe())
+        asyncio.run(probe(tools=args.financial_tools))
     except Exception as exc:
         # No prompt, credential, upstream response or provider exception text in logs.
         print("Gemini probe unavailable:", type(exc).__name__)

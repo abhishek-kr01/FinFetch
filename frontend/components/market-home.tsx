@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { AppShell, SearchCompaniesButton } from "@/components/app-shell";
 import { MarketSelector } from "@/components/market-selector";
+import { AskAi } from "@/components/ask-ai";
 import { readMarketHome, type HomeSample } from "@/lib/api/market-home";
 import { markets, readMarket, type Market } from "@/lib/market";
 
@@ -65,7 +66,14 @@ export function MarketHome({ initialMarket }: { initialMarket: Market }) {
           </button>
         )}
       </div>
-      <SearchCompaniesButton />
+      <div className="flex flex-wrap items-start gap-2">
+        <SearchCompaniesButton />
+        <AskAi
+          context={{ kind: "market", market }}
+          question={`What company listings are covered in the ${marketName} sample?`}
+          from={market === "IN" ? "/?market=IN" : "/"}
+        />
+      </div>
       {sample && <SyntheticSample sample={sample} />}
     </AppShell>
   );

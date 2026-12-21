@@ -6,10 +6,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
 from uuid import UUID, uuid4
 
+from pydantic import ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from finfetch.ai import research_tools, tool_loop
 from finfetch.ai.contracts import (
     Ask,
     ConversationView,
@@ -20,8 +23,11 @@ from finfetch.ai.contracts import (
     fixture_context,
 )
 from finfetch.ai.models import ACTIVE_STATES, Conversation, Message, Run, Usage
+from finfetch.ai.research_context import ContextLabel, ListingChoice
 from finfetch.identity.service import IdentityError
 from finfetch.market.contracts import MarketCode
+from finfetch.market.screen_contracts import ScreenSpec
+from finfetch.settings import Settings
 
 MAX_CONVERSATIONS = 50
 MAX_MESSAGES = 200
@@ -109,7 +115,34 @@ def branch(rows: list[Message], head: UUID | None = None) -> list[Message]:
     return list(reversed(chain))
 
 
-def run_view(run: Run, response: Message) -> RunView:
+async def run_view(
+    db: AsyncSession, settings: Settings, run: Run, response: Message, at: datetime
+) -> RunView:
+    content = response.content
+    proposal = None
+    choices: list[ListingChoice] = []
+    stored = run.tool_result
+    if stored and "screen" in stored:
+        if settings.ai_fixtures and settings.research_fixtures:
+            proposal = ScreenSpec.model_validate(stored["screen"])
+    elif stored:
+        content = "Research evidence is no longer available. Start a new request to check eligible data."
+        try:
+            async with db.begin_nested():
+                ctx = tool_loop.context_type.validate_python(stored["context"])
+                result = await research_tools.execute(
+                    db, settings, run.owner_id, ctx, at
+                )
+                if tool_loop.proof(result) == stored["proof"]:
+                    content = tool_loop.display(result)
+                    choices = list(result.choices)
+        except (
+            ValidationError,
+            research_tools.ToolUnavailable,
+            SQLAlchemyError,
+            tool_loop.ToolLimit,
+        ):
+            pass
     return RunView(
         id=run.id,
         conversation_id=run.conversation_id,
@@ -120,7 +153,9 @@ def run_view(run: Run, response: Message) -> RunView:
         created_at=run.created_at,
         finished_at=run.finished_at,
         revision=run.revision,
-        content=response.content,
+        content=content,
+        screen_proposal=proposal,
+        choices=choices,
     )
 
 
@@ -152,7 +187,9 @@ async def get_run(db: AsyncSession, owner: UUID, run_id: UUID) -> tuple[Run, Mes
     return row[0], row[1]
 
 
-async def active(db: AsyncSession, owner: UUID) -> RunView | None:
+async def active(
+    db: AsyncSession, settings: Settings, owner: UUID, at: datetime
+) -> RunView | None:
     row = (
         await db.execute(
             select(Run, Message)
@@ -160,12 +197,14 @@ async def active(db: AsyncSession, owner: UUID) -> RunView | None:
             .where(Run.owner_id == owner, Run.state.in_(ACTIVE_STATES))
         )
     ).one_or_none()
-    return run_view(row[0], row[1]) if row else None
+    return await run_view(db, settings, *row, at) if row else None
 
 
 async def history(
     db: AsyncSession,
     conversation: Conversation,
+    settings: Settings,
+    at: datetime,
     before: UUID | None,
     head: UUID | None,
     limit: int,
@@ -183,23 +222,51 @@ async def history(
             select(Run).where(Run.response_id.in_([row.id for row in subset]))
         )
     }
-    return History(
-        conversation=ConversationView.model_validate(conversation),
-        messages=[
+    views = []
+    for row in subset:
+        run = (
+            await run_view(db, settings, runs[row.id], row, at)
+            if row.id in runs
+            else None
+        )
+        research: ContextLabel | None = None
+        reference = None
+        if row.research_context:
+            try:
+                async with db.begin_nested():
+                    reference = tool_loop.context_type.validate_python(
+                        row.research_context
+                    )
+                    research = await research_tools.resolve(
+                        db, settings, conversation.owner_id, reference, at
+                    )
+            except (
+                ValidationError,
+                research_tools.ToolUnavailable,
+                IdentityError,
+                SQLAlchemyError,
+            ):
+                reference = None
+                research = ContextLabel(label="Research context unavailable")
+        views.append(
             MessageView(
                 id=row.id,
                 role=cast(Literal["user", "assistant"], row.role),
-                content=row.content,
+                content=run.content if run else row.content,
                 created_at=row.created_at,
                 parent_id=row.parent_id,
                 replaces_id=row.replaces_id,
                 context=fixture_context(cast(MarketCode, row.context_market))
                 if row.context_market
                 else None,
-                run=run_view(runs[row.id], row) if row.id in runs else None,
+                research=research,
+                research_context=reference,
+                run=run,
             )
-            for row in subset
-        ],
+        )
+    return History(
+        conversation=ConversationView.model_validate(conversation),
+        messages=views,
         next_before=subset[0].id if subset and end > limit else None,
         branch=chain[-1].id if chain else None,
     )
@@ -266,6 +333,7 @@ async def start(
     conversation: Conversation,
     key: UUID,
     at: datetime,
+    settings: Settings,
     *,
     body: Ask | None = None,
     target: UUID | None = None,
@@ -273,8 +341,15 @@ async def start(
     payload = {
         "conversation": str(conversation.id),
         "target": str(target),
-        "body": body.model_dump(mode="json") if body else None,
+        "body": body.model_dump(mode="json", exclude={"research_context"})
+        if body
+        else None,
     }
+    if body and body.research_context:
+        assert isinstance(payload["body"], dict)
+        payload["body"]["research_context"] = body.research_context.model_dump(
+            mode="json"
+        )
     fingerprint = hashlib.sha256(
         json.dumps(payload, sort_keys=True).encode()
     ).hexdigest()
@@ -287,9 +362,9 @@ async def start(
                 409, "idempotency_conflict", "This request key was already used."
             )
         pair = await get_run(db, owner, previous.id)
-        return run_view(*pair)
+        return await run_view(db, settings, *pair, at)
     await expire(db, owner, at)
-    if await active(db, owner):
+    if await active(db, settings, owner, at):
         raise IdentityError(
             409, "run_active", "Stop or finish the current response first."
         )
@@ -305,6 +380,15 @@ async def start(
         raise IdentityError(
             409, "history_limit", "Start a new conversation to continue."
         )
+    if body and body.research_context is not None:
+        try:
+            await research_tools.resolve(db, settings, owner, body.research_context, at)
+        except (research_tools.ToolUnavailable, IdentityError):
+            raise IdentityError(
+                422,
+                "context_unavailable",
+                "Research context is unavailable. Remove or change it to continue.",
+            ) from None
     await reserve(db, owner, at)
     position = rows[-1].position + 1 if rows else 1
     if body:
@@ -315,6 +399,9 @@ async def start(
             role="user",
             content=body.content,
             context_market=body.context_market,
+            research_context=body.research_context.model_dump(mode="json")
+            if body.research_context
+            else None,
             created_at=at,
             parent_id=selected.parent_id
             if selected
@@ -368,7 +455,7 @@ async def start(
     db.add(run)
     conversation.updated_at = at
     await db.flush()
-    return run_view(run, response)
+    return await run_view(db, settings, run, response, at)
 
 
 def input_history(

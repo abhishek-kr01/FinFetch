@@ -3,6 +3,8 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { useQuery } from "@tanstack/react-query";
+import { AskAi } from "@/components/ask-ai";
+import { companyHref } from "@/lib/company-research";
 import {
   readChartHistory,
   type Basis,
@@ -268,14 +270,30 @@ export function PriceHistory({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id="price-history">Price history</h2>
-        <button
-          type="button"
-          className="control"
-          disabled={query.isFetching}
-          onClick={() => void query.refetch()}
-        >
-          Refresh history
-        </button>
+        <div className="flex flex-wrap items-start gap-2">
+          {history && points[0] && latest && !query.isFetching && (
+            <AskAi
+              context={{
+                kind: "chart",
+                market: row.market,
+                instrument_id: row.instrument_id,
+                start: points[0].trading_date,
+                through: history.through,
+                adjustment: history.adjustment,
+              }}
+              question="Summarize the historical closing prices in this chart."
+              from={companyHref(row.instrument_id, row.market, "overview")}
+            />
+          )}
+          <button
+            type="button"
+            className="control"
+            disabled={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            Refresh history
+          </button>
+        </div>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <label className="text-sm font-medium">

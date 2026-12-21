@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { AskAi } from "@/components/ask-ai";
 import {
   useInfiniteQuery,
   useQuery,
@@ -610,6 +611,13 @@ function NewsRow({
         </ul>
       )}
       <div className="flex flex-wrap gap-2">
+        {article.mode === "synthetic" && (
+          <AskAi
+            context={{ kind: "news", market: article.market, id: article.id }}
+            question="What source and publication information is available for this headline?"
+            from={`/news?market=${article.market}`}
+          />
+        )}
         {verified ? (
           <button
             className="control"

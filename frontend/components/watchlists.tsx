@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AppShell } from "@/components/app-shell";
+import { AskAi } from "@/components/ask-ai";
 import { AlertsWorkspace, WatchlistSections } from "@/components/alerts";
 import { PageState } from "@/components/page-state";
 import { Feedback, useAction } from "@/components/account/controls";
@@ -192,6 +193,13 @@ function WatchlistWorkspace() {
                       announce("Company added.");
                     }}
                   />
+                  {data && (
+                    <AskAi
+                      context={{ kind: "watchlist", id: current.id }}
+                      question="Which listings in this watchlist are available for research?"
+                      from="/watchlists"
+                    />
+                  )}
                   <button
                     className="control"
                     aria-pressed={reorder}

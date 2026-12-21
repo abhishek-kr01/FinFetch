@@ -79,12 +79,19 @@ class Research:
     """Read one local dataset per capability, using the same provenance and rights criteria."""
 
     def __init__(
-        self, db: AsyncSession, settings: Settings, market: MarketCode, now: datetime
+        self,
+        db: AsyncSession,
+        settings: Settings,
+        market: MarketCode,
+        now: datetime,
+        *,
+        ai: bool = False,
     ) -> None:
         self.db = db
         self.settings = settings
         self.market = market
         self.now = now
+        self.ai = ai
 
     async def rights_window(
         self, *, financial: bool, derive: bool = False
@@ -97,6 +104,8 @@ class Research:
         operations = [Operation.PRIVATE_DISPLAY, Operation.STORE]
         if derive:
             operations.append(Operation.DERIVE)
+        if self.ai:
+            operations.append(Operation.AI_PROCESS)
         try:
             grants = [
                 await require_catalog_right(

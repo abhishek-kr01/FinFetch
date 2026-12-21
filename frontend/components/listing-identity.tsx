@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import Link from "next/link";
+import { AskAi } from "@/components/ask-ai";
 import { useQuery } from "@tanstack/react-query";
 import { useAccount } from "@/components/account/provider";
 import { AppShell } from "@/components/app-shell";
@@ -95,6 +96,15 @@ export function ListingIdentity({
                   Compare
                 </Link>
                 <AddToWatchlist listing={row} />
+                <AskAi
+                  context={{
+                    kind: "company",
+                    market,
+                    instrument_id: row.instrument_id,
+                  }}
+                  question="Explain this company's financial overview."
+                  from={companyHref(id, market, "overview")}
+                />
                 <AlertEntry listing={row} />
                 <Link
                   className="control"

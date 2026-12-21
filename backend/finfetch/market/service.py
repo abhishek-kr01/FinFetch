@@ -99,6 +99,14 @@ async def require_catalog_right(
             Operation.CACHE,
             Operation.DERIVE,
         )
+        if operation == Operation.AI_PROCESS:
+            enabled = (
+                settings.ai_fixtures
+                and settings.research_fixtures
+                and local_catalog_enabled(settings)
+                and settings.database.host in ("localhost", "127.0.0.1", "::1")
+                and not settings.database.query
+            )
     elif capability == "news":
         enabled = (
             feed_scope in NEWS_FEEDS

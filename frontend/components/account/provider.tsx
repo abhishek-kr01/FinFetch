@@ -24,6 +24,7 @@ import {
   type WriteResult,
 } from "@/lib/api/account";
 import { signInFor } from "@/lib/account-navigation";
+import { clearAiHandoff } from "@/lib/ai-handoff";
 
 type State = {
   data: AccountContext | null;
@@ -113,6 +114,7 @@ function AccountContextProvider({ children }: { children: ReactNode }) {
     channel.current = changes;
     changes.addEventListener("message", async (event) => {
       if (event.data !== "session-changed") return;
+      clearAiHandoff();
       await cache.cancelQueries({ queryKey: ["account"] });
       cache.removeQueries({ queryKey: sessionsKey });
       cache.removeQueries({ queryKey: savedScreensKey });
@@ -141,6 +143,7 @@ function AccountContextProvider({ children }: { children: ReactNode }) {
     try {
       const result = await writeAccount(path, data?.csrf ?? "", body, method);
       if (changesSession.has(path) || (path === "/me" && method === "DELETE")) {
+        clearAiHandoff();
         await cache.cancelQueries({ queryKey: ["account"] });
         cache.removeQueries({ queryKey: sessionsKey });
         cache.removeQueries({ queryKey: savedScreensKey });

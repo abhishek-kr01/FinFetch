@@ -9,6 +9,121 @@ async function accessibility(page: Page) {
   expect(result.violations).toEqual([]);
 }
 
+test("Ask AI hands off hypothetical inputs privately and waits for explicit Send", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(60_000);
+  await page.goto("/account/sign-in");
+  await page
+    .getByRole("button", { name: "Continue with Google (local test)" })
+    .click();
+  await page
+    .getByLabel("Google test email")
+    .fill(`${randomUUID()}@example.test`);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("button", { name: "Skip to Home" }).click();
+  await expect(page).toHaveURL("/");
+  await page.setViewportSize({ width: 390, height: 884 });
+  await page.goto("/explore/calculators?market=IN");
+  await page.getByRole("tab", { name: "CAGR" }).click();
+  await page.getByLabel("Starting value (INR)", { exact: true }).fill("100");
+  await page.getByLabel("Ending value (INR)", { exact: true }).fill("125");
+  await page.getByLabel("Term (years)", { exact: true }).fill("1");
+  await page.getByRole("button", { name: "Calculate", exact: true }).click();
+  await expect(
+    page.getByRole("region", { name: "Calculation result" }),
+  ).toContainText("25.00%");
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      request.url().includes("/api/v1/conversations")
+    )
+      writes.push(request.url());
+  });
+  await page.getByRole("button", { name: "Ask AI", exact: true }).click();
+  await expect(page).toHaveURL(/\/ai$/);
+  const context = page.getByRole("region", {
+    name: "Attached research context",
+  });
+  await expect(
+    context.getByText("Hypothetical", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("textbox", { name: "Ask a financial question" }),
+  ).toHaveValue("Explain this hypothetical calculation and its assumptions.");
+  expect(writes).toHaveLength(0);
+  await accessibility(page);
+  await page.screenshot({
+    path: testInfo.outputPath("ask-ai-phone.png"),
+    fullPage: true,
+  });
+  await context.getByRole("button", { name: "Inspect" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Research context" }),
+  ).toContainText("INR");
+  await page.keyboard.press("Escape");
+  await expect(context.getByRole("button", { name: "Inspect" })).toBeFocused();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(
+    page.getByRole("article", { name: "FinFetch AI response" }),
+  ).toContainText("Annualized growth: 25%");
+  expect(writes).toHaveLength(2);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await accessibility(page);
+  await page.screenshot({
+    path: testInfo.outputPath("ask-ai-desktop.png"),
+    fullPage: true,
+  });
+  await page.getByRole("button", { name: "Remove research context" }).click();
+  await expect(
+    page.getByRole("button", { name: "Remove research context" }),
+  ).toHaveCount(0);
+
+  // Exercised additionally when the disposable PostgreSQL fixture catalog and
+  // M6B AI processing grants have been provisioned.
+  if (process.env.FINFETCH_RESEARCH_FIXTURES === "true") {
+    const catalog = await page.request.get(
+      "/api/v1/instruments?market=US&q=Maple",
+    );
+    expect(catalog.ok()).toBeTruthy();
+    const { items } = (await catalog.json()) as {
+      items: { instrument_id: string }[];
+    };
+    expect(items).toHaveLength(1);
+    const [listing] = items;
+    if (!listing)
+      throw new Error("The US synthetic listing fixture is missing.");
+    await page.goto(
+      `/companies/${listing.instrument_id}?market=US&view=analysis`,
+    );
+    await page.getByRole("button", { name: "Ask AI", exact: true }).click();
+    await expect(page).toHaveURL(/\/ai$/);
+    await expect(
+      page.getByRole("region", { name: "Attached research context" }),
+    ).toContainText("Synthetic Maple Grid");
+    expect(writes).toHaveLength(2);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(
+      page.getByRole("article", { name: "FinFetch AI response" }),
+    ).toContainText("Synthetic net margin:");
+    await page
+      .getByRole("textbox", { name: "Ask a financial question" })
+      .fill("Show US companies with net margin of at least 10%");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    const review = page.getByRole("form", { name: "Review screener filters" });
+    await expect(review.getByLabel("Threshold (%)")).toHaveValue("10");
+    await expect(page).toHaveURL(/\/ai$/);
+    await page.setViewportSize({ width: 320, height: 900 });
+    await accessibility(page);
+    await review.getByLabel("Threshold (%)").fill("12.5");
+    await review.getByRole("button", { name: "Apply filters" }).click();
+    await expect(page).toHaveURL(/\/explore\/screener\?market=US/);
+    await expect(page.getByRole("heading", { name: "Screener" })).toBeVisible();
+  }
+});
+
 test("AI conversations use the real local fixture API and accessible responsive workspace", async ({
   page,
 }, testInfo) => {

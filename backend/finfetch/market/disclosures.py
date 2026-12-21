@@ -79,15 +79,18 @@ async def page(
     days: int,
     cursor: UUID | None,
     limit: int,
+    *,
+    ai: bool = False,
+    selected_id: UUID | None = None,
 ) -> DisclosurePage:
     result = DisclosurePage(market=market)
     if watchlist_id is not None:
         if owner is None:
             raise IdentityError(401, "sign_in_required", "Sign in to continue.")
         await owned(db, owner, watchlist_id)
-    research = Research(db, settings, market, now)
+    research = Research(db, settings, market, now, ai=ai)
     result.today = await research.trading_day(now)
-    if capability == "events":
+    if capability == "events" and selected_id is None:
         after = after or result.today
         if through is None:
             through = date.fromordinal(
@@ -141,9 +144,11 @@ async def page(
     candidates.append(fixture_source(market, capability))
     any_allowed = False
     for source in candidates:
-        if not enabled(settings, source):
+        if not enabled(settings, source) or (ai and not source.synthetic):
             continue
-        allowed = await eligibility(db, settings, source, now, watchlist_id is not None)
+        allowed = await eligibility(
+            db, settings, source, now, watchlist_id is not None, ai=ai
+        )
         state = await source_status(
             db,
             source,
@@ -203,6 +208,8 @@ async def page(
             continue
         any_allowed = True
         for row in observations:
+            if selected_id is not None and row.id != selected_id:
+                continue
             listings = [
                 item
                 for item in catalog

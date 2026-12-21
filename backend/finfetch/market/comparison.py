@@ -177,9 +177,13 @@ async def compare(
     request: ComparisonRequest,
     now: datetime,
     as_of: datetime,
+    *,
+    ai: bool = False,
 ) -> ComparisonResults:
     markets: tuple[MarketCode, ...] = ("US", "IN")
-    researchers = {market: Research(db, settings, market, now) for market in markets}
+    researchers = {
+        market: Research(db, settings, market, now, ai=ai) for market in markets
+    }
     listings: list[InstrumentView | None] = []
     annuals: list[dict[Window, Statement]] = []
     balances: list[dict[Window, Statement]] = []

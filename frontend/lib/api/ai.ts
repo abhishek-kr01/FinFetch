@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AccountError, request } from "@/lib/api/account";
+import { screenSpec } from "@/lib/screener";
 
 const uuid = z.uuid();
 const stamp = z.iso.datetime({ offset: true });
@@ -12,6 +13,33 @@ const context = z.object({
   exchange: z.string(),
   currency: z.string(),
   data_mode: z.literal("synthetic"),
+});
+const researchKind = z.enum([
+  "market",
+  "company",
+  "quote",
+  "financials",
+  "metric",
+  "chart",
+  "comparison",
+  "screener",
+  "watchlist",
+  "news",
+  "reports",
+  "events",
+  "compound",
+  "cagr",
+  "sip",
+  "return",
+  "search",
+]);
+const researchReference = z
+  .object({ kind: researchKind })
+  .catchall(z.unknown());
+const researchLabel = z.object({
+  label: z.string(),
+  details: z.array(z.string()).max(10),
+  mode: z.enum(["synthetic", "hypothetical"]),
 });
 const conversation = z.object({
   id: uuid,
@@ -31,6 +59,12 @@ export const run = z.object({
   revision: z.int().nonnegative(),
   content: z.string().max(4096),
   mode: z.literal("fixture"),
+  tool_status: z.string().max(100).optional(),
+  screen_proposal: screenSpec.nullable().optional(),
+  choices: z
+    .array(z.object({ label: z.string(), market, instrument_id: uuid }))
+    .max(10)
+    .optional(),
 });
 const message = z.object({
   id: uuid,
@@ -41,6 +75,8 @@ const message = z.object({
   replaces_id: uuid.nullable(),
   context: context.nullable(),
   run: run.nullable(),
+  research: researchLabel.nullable().optional(),
+  research_context: researchReference.nullable().optional(),
 });
 const history = z.object({
   conversation,
@@ -54,6 +90,7 @@ const status = z.object({
   active_run: run.nullable(),
   message_limit: z.int().min(1).max(2000),
   live_inference: z.literal(false),
+  research_tools: z.boolean().optional(),
   attachments: z.literal(false),
   grounding: z.literal(false),
 });
@@ -62,9 +99,12 @@ export type Conversation = z.infer<typeof conversation>;
 export type AiMessage = z.infer<typeof message>;
 export type AiRun = z.infer<typeof run>;
 export type AiStatus = z.infer<typeof status>;
+export type ResearchReference = z.infer<typeof researchReference>;
+export type ResearchLabel = z.infer<typeof researchLabel>;
 export type AskInput = {
   content: string;
   context_market: z.infer<typeof market> | null;
+  research_context?: ResearchReference;
 };
 export type HistoryCursor = { before: string; branch: string };
 
@@ -76,6 +116,17 @@ export function isActive(
 
 export function readAiStatus(signal?: AbortSignal) {
   return request("/ai/status", status, 200, { signal });
+}
+
+export function resolveResearchContext(
+  csrf: string,
+  context: ResearchReference,
+) {
+  return request("/ai/context", researchLabel, 200, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-FinFetch-CSRF": csrf },
+    body: JSON.stringify(context),
+  });
 }
 export function readConversations(signal?: AbortSignal) {
   return request("/conversations", z.array(conversation).max(50), 200, {

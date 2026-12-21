@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { AskAi } from "@/components/ask-ai";
 import { useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { AppShell } from "@/components/app-shell";
@@ -542,6 +543,21 @@ function DisclosureRow({ row }: { row: Disclosure }) {
         </div>
       )}
       <div className="flex flex-wrap gap-2">
+        {row.mode === "synthetic" && (
+          <AskAi
+            context={{
+              kind: isReport ? "reports" : "events",
+              market: row.market,
+              id: row.id,
+            }}
+            question={
+              isReport
+                ? "What filing metadata is available for this report?"
+                : "What dates and status are available for this event?"
+            }
+            from={`/news?market=${row.market}&section=${isReport ? "reports" : "events"}`}
+          />
+        )}
         {row.listings.map((item) => (
           <Link
             className="control"

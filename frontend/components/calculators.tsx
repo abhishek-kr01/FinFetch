@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { AskAi } from "@/components/ask-ai";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { AppShell } from "@/components/app-shell";
 import {
@@ -22,7 +23,11 @@ import { comparisonHref } from "@/lib/comparison";
 import { exploreHref, markets, type Market } from "@/lib/market";
 import { emptyScreen, screenerHref } from "@/lib/screener";
 
-type Snapshot = { data: CalculatorResult; revision: number };
+type Snapshot = {
+  data: CalculatorResult;
+  revision: number;
+  inputs: Record<string, string | number>;
+};
 
 export function Calculators({ market }: { market: Market }) {
   const [kind, setKind] = useState<CalculatorKind>("compound");
@@ -184,7 +189,7 @@ function CalculatorForm({
     setPending(true);
     try {
       const data = await calculate(kind, currency, values, controller.signal);
-      setSnapshot({ data, revision });
+      setSnapshot({ data, revision, inputs: { ...values, currency } });
     } catch (error) {
       if (!controller.signal.aborted) {
         setFailure(
@@ -324,6 +329,13 @@ function CalculatorForm({
               </p>
             )}
             <Result data={snapshot.data} />
+            {!stale && (
+              <AskAi
+                context={{ kind, inputs: snapshot.inputs }}
+                question="Explain this hypothetical calculation and its assumptions."
+                from={`/explore/calculators?market=${currency === "INR" ? "IN" : "US"}`}
+              />
+            )}
           </>
         ) : (
           !pending &&

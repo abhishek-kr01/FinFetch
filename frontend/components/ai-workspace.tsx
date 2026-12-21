@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   useInfiniteQuery,
   useQuery,
@@ -35,8 +37,18 @@ import {
   type AskInput,
   type Conversation,
   type HistoryCursor,
+  type ResearchLabel,
+  type ResearchReference,
 } from "@/lib/api/ai";
 import { AccountError } from "@/lib/api/account";
+import { companyHref } from "@/lib/company-research";
+import { clearAiHandoff, readAiHandoff } from "@/lib/ai-handoff";
+import {
+  screenSpec,
+  screenerHref,
+  shiftDecimal,
+  type ScreenSpec,
+} from "@/lib/screener";
 
 const starters = [
   "What is the difference between revenue and profit?",
@@ -70,7 +82,13 @@ function ConversationWorkspace() {
   const statusKey = [...key, "status"] as const;
   const historyKey = [...key, "history"] as const;
   const [selection, setSelected] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
+  const [handoff, setHandoff] = useState(() => readAiHandoff(scope));
+  const [draft, setDraft] = useState(
+    () => readAiHandoff(scope)?.question ?? "",
+  );
+  const [research, setResearch] = useState<ResearchReference | null>(
+    () => readAiHandoff(scope)?.context ?? null,
+  );
   const [contextMarket, setContextMarket] = useState<"US" | "IN" | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [connectionError, setConnectionError] = useState("");
@@ -122,6 +140,10 @@ function ConversationWorkspace() {
   const statusTitle = enabled
     ? "Educational & synthetic preview"
     : "AI unavailable";
+
+  useEffect(() => {
+    if (handoff) clearAiHandoff();
+  }, [handoff]);
 
   useEffect(() => {
     if (!activeId || !scope) return;
@@ -193,6 +215,8 @@ function ConversationWorkspace() {
     setSelected("");
     setDraft("");
     setContextMarket(null);
+    setResearch(null);
+    setHandoff(null);
     setAnnouncement("New conversation.");
     action.setError("");
     composer.current?.focus();
@@ -202,6 +226,8 @@ function ConversationWorkspace() {
     setSelected(id);
     setDraft("");
     setContextMarket(null);
+    setResearch(null);
+    setHandoff(null);
     action.setError("");
   }
 
@@ -228,7 +254,8 @@ function ConversationWorkspace() {
     void action.run(async () => {
       const body: AskInput = {
         content: draft.trim(),
-        context_market: contextMarket,
+        context_market: research ? null : contextMarket,
+        ...(research ? { research_context: research } : {}),
       };
       const id = selected || (await mutate(createConversation)).id;
       setSelected(id);
@@ -244,6 +271,9 @@ function ConversationWorkspace() {
     const body: AskInput = {
       content,
       context_market: row.context?.market ?? null,
+      ...(row.research_context
+        ? { research_context: row.research_context }
+        : {}),
     };
     await begin(
       (csrf, requestKey) =>
@@ -375,7 +405,9 @@ function ConversationWorkspace() {
               <h2
                 className={`wrap-anywhere ${current ? "" : "hidden sm:block"}`}
               >
-                {current?.title ?? "New conversation"}
+                {current?.title ??
+                  (research ? handoff?.label.label : null) ??
+                  "New conversation"}
               </h2>
               <p className="secondary-text text-sm">{statusTitle}</p>
             </div>
@@ -475,6 +507,28 @@ function ConversationWorkspace() {
                 />
               ))}
             </div>
+          ) : research && handoff ? (
+            <section
+              className="space-y-3 rounded-xl border shell-divider p-3 sm:p-4"
+              aria-label="Attached research context"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <h2>Attached research context</h2>
+                  <p className="secondary-text text-sm">
+                    Review your question and select Send when ready.
+                  </p>
+                </div>
+                <Link className="control" href={handoff.from}>
+                  Back to research
+                </Link>
+              </div>
+              <ResearchChip
+                label={handoff.label}
+                remove={() => setResearch(null)}
+                change={handoff.from}
+              />
+            </section>
           ) : (
             <div className="flex flex-1 flex-col justify-center gap-3 py-2 sm:gap-5 sm:py-5 max-w-2xl mx-auto w-full">
               <div className="space-y-2 text-center">
@@ -509,7 +563,7 @@ function ConversationWorkspace() {
             >
               <span className="secondary-text text-sm">
                 {activeRun?.conversation_id === selected
-                  ? "Generating response…"
+                  ? activeRun?.tool_status || "Generating response…"
                   : "Another conversation is generating…"}
               </span>
               <button
@@ -530,7 +584,15 @@ function ConversationWorkspace() {
             }}
           >
             <div className="panel p-2 sm:p-3 space-y-2">
-              {context ? (
+              {research && handoff ? (
+                rows.length > 0 && (
+                  <ResearchChip
+                    label={handoff.label}
+                    remove={() => setResearch(null)}
+                    change={handoff.from}
+                  />
+                )
+              ) : context ? (
                 <ContextChip
                   context={context}
                   remove={() => setContextMarket(null)}
@@ -646,14 +708,142 @@ function ConversationWorkspace() {
               </div>
             </div>
             <p className="secondary-text text-xs">
-              Educational preview. Chats stay in your local account and are
-              never sent to Gemini. Live market data, web search and file
-              uploads are unavailable here.
+              Local preview. Chats stay in your account. Research uses labeled
+              synthetic data and hypothetical calculations. Live data, web
+              search and file uploads are unavailable.
             </p>
           </form>
         </section>
       </div>
     </div>
+  );
+}
+
+function ResearchChip({
+  label,
+  remove,
+  change,
+}: {
+  label: ResearchLabel;
+  remove: () => void;
+  change: string;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="min-w-0 max-w-full text-sm font-semibold wrap-anywhere">
+        {label.label}
+      </span>
+      <span className="secondary-text text-xs">
+        {label.mode === "synthetic" ? "Synthetic" : "Hypothetical"}
+      </span>
+      <Dialog title="Research context" trigger="Inspect">
+        {(close) => (
+          <>
+            <p className="wrap-anywhere">{label.label}</p>
+            {label.details.map((detail, index) => (
+              <p key={index} className="secondary-text text-sm wrap-anywhere">
+                {detail}
+              </p>
+            ))}
+            <p className="secondary-text text-sm">
+              {label.mode === "synthetic"
+                ? "FinFetch synthetic dataset. No live market data."
+                : "Hypothetical calculation with your entered assumptions."}
+            </p>
+            <Link className="control" href={change}>
+              Change context
+            </Link>
+            <button className="control" type="button" onClick={close}>
+              Close
+            </button>
+          </>
+        )}
+      </Dialog>
+      <button className="control" type="button" onClick={remove}>
+        Remove research context
+      </button>
+    </div>
+  );
+}
+
+function ScreenReview({ proposal }: { proposal: ScreenSpec }) {
+  const [market, setMarket] = useState(proposal.market);
+  const [condition, setCondition] = useState(proposal.filters[0]?.op ?? "gte");
+  const [percent, setPercent] = useState(
+    shiftDecimal(proposal.filters[0]?.value ?? "0", 2),
+  );
+  const [error, setError] = useState("");
+  const router = useRouter();
+  return (
+    <form
+      className="space-y-3 rounded-lg border shell-divider p-3"
+      aria-label="Review screener filters"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!/^-?[0-9]{1,8}(?:\.[0-9]{1,6})?$/.test(percent.trim())) {
+          setError("Enter a valid percentage.");
+          return;
+        }
+        const result = screenSpec.safeParse({
+          market,
+          exchange: null,
+          filters: [
+            {
+              field: "net_margin",
+              op: condition,
+              value: shiftDecimal(percent.trim(), -2),
+            },
+          ],
+          sort: proposal.sort,
+        });
+        if (!result.success) {
+          setError("Check the screener filter.");
+          return;
+        }
+        router.push(screenerHref(result.data));
+      }}
+    >
+      <p className="font-semibold">Review screener filters</p>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <label className="block text-sm">
+          Market
+          <select
+            className="field mt-1"
+            value={market}
+            onChange={(event) =>
+              setMarket(event.target.value === "IN" ? "IN" : "US")
+            }
+          >
+            <option value="US">United States</option>
+            <option value="IN">India</option>
+          </select>
+        </label>
+        <label className="block text-sm">
+          Net margin
+          <select
+            className="field mt-1"
+            value={condition}
+            onChange={(event) =>
+              setCondition(event.target.value === "lte" ? "lte" : "gte")
+            }
+          >
+            <option value="gte">At least</option>
+            <option value="lte">At most</option>
+          </select>
+        </label>
+        <Field
+          label="Threshold (%)"
+          inputMode="decimal"
+          value={percent}
+          maxLength={16}
+          onChange={(event) => setPercent(event.target.value)}
+        />
+      </div>
+      <Feedback error>{error}</Feedback>
+      <button className="control" data-variant="primary" type="submit">
+        Apply filters
+      </button>
+    </form>
   );
 }
 
@@ -843,6 +1033,11 @@ function MessageCard({
           {row.context.symbol} · {row.context.label} · Synthetic context
         </p>
       )}
+      {row.research && (
+        <p className="secondary-text text-xs wrap-anywhere">
+          {row.research.label}
+        </p>
+      )}
       {editing ? (
         <form
           className="space-y-2"
@@ -894,6 +1089,27 @@ function MessageCard({
         <p className="rounded-lg p-3 text-sm bg-[var(--error-bg)] text-[var(--error)]">
           Could not generate response. Your question is preserved.
         </p>
+      )}
+      {result?.screen_proposal && (
+        <ScreenReview proposal={result.screen_proposal} />
+      )}
+      {Boolean(result?.choices?.length) && (
+        <ul aria-label="Matching listings" className="space-y-2">
+          {result?.choices?.map((choice) => (
+            <li key={choice.instrument_id}>
+              <Link
+                className="control text-start wrap-anywhere"
+                href={companyHref(
+                  choice.instrument_id,
+                  choice.market,
+                  "overview",
+                )}
+              >
+                {choice.label}
+              </Link>
+            </li>
+          ))}
+        </ul>
       )}
       {user ? (
         !editing && (

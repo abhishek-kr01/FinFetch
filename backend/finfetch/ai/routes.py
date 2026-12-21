@@ -11,7 +11,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
-from finfetch.ai import service
+from finfetch.ai import intents, research_tools, service, tool_loop
 from finfetch.ai.contracts import (
     Ask,
     ConversationView,
@@ -24,6 +24,7 @@ from finfetch.ai.contracts import (
 )
 from finfetch.ai.models import ACTIVE_STATES, Run
 from finfetch.ai.provider import FixtureProvider
+from finfetch.ai.research_context import ContextLabel, ResearchContext
 from finfetch.identity.models import Account
 from finfetch.identity.security import now
 from finfetch.identity.service import (
@@ -53,8 +54,24 @@ async def status(request: Request, owner: Owner) -> Status:
     return Status(
         mode="fixture" if enabled else "off",
         contexts=[fixture_context("US"), fixture_context("IN")] if enabled else [],
-        active_run=await service.active(db, account),
+        active_run=await service.active(db, config(request), account, now()),
+        research_tools=enabled and config(request).research_fixtures,
     )
+
+
+@router.post("/ai/context")
+async def resolve_context(
+    request: Request, owner: Owner, body: ResearchContext
+) -> ContextLabel:
+    db, account = owner
+    try:
+        return await research_tools.resolve(db, config(request), account, body, now())
+    except (research_tools.ToolUnavailable, IdentityError):
+        raise IdentityError(
+            422,
+            "context_unavailable",
+            "Research context is unavailable. Remove or change it to continue.",
+        ) from None
 
 
 @router.get("/conversations")
@@ -90,6 +107,7 @@ async def delete_conversation(owner: Owner, conversation_id: UUID) -> Response:
 
 @router.get("/conversations/{conversation_id}")
 async def read_conversation(
+    request: Request,
     owner: Owner,
     conversation_id: UUID,
     before: UUID | None = None,
@@ -99,7 +117,7 @@ async def read_conversation(
     db, account = owner
     await service.expire(db, account, now())
     row = await service.owned(db, account, conversation_id)
-    return await service.history(db, row, before, branch, limit)
+    return await service.history(db, row, config(request), now(), before, branch, limit)
 
 
 @router.post("/conversations/{conversation_id}/messages", status_code=202)
@@ -110,7 +128,7 @@ async def ask(
     db, account = owner
     await service.expire(db, account, now())
     row = await service.owned(db, account, conversation_id)
-    return await service.start(db, account, row, key, now(), body=body)
+    return await service.start(db, account, row, key, now(), config(request), body=body)
 
 
 @router.post(
@@ -129,7 +147,7 @@ async def edit(
     await service.expire(db, account, now())
     row = await service.owned(db, account, conversation_id)
     return await service.start(
-        db, account, row, key, now(), body=body, target=message_id
+        db, account, row, key, now(), config(request), body=body, target=message_id
     )
 
 
@@ -147,29 +165,37 @@ async def regenerate(
     db, account = owner
     await service.expire(db, account, now())
     row = await service.owned(db, account, conversation_id)
-    return await service.start(db, account, row, key, now(), target=message_id)
+    return await service.start(
+        db, account, row, key, now(), config(request), target=message_id
+    )
 
 
 @router.get("/ai/runs/{run_id}")
-async def run_status(owner: Owner, run_id: UUID) -> RunView:
+async def run_status(request: Request, owner: Owner, run_id: UUID) -> RunView:
     db, account = owner
     await service.expire(db, account, now())
-    return service.run_view(*(await service.get_run(db, account, run_id)))
+    return await service.run_view(
+        db, config(request), *(await service.get_run(db, account, run_id)), now()
+    )
 
 
 @router.post("/ai/runs/{run_id}/cancel")
-async def cancel(owner: Owner, run_id: UUID) -> RunView:
+async def cancel(request: Request, owner: Owner, run_id: UUID) -> RunView:
     db, account = owner
     await service.expire(db, account, now())
     run, response = await service.get_run(db, account, run_id)
     service.finish(run, "cancelled", now())
-    return service.run_view(run, response)
+    return await service.run_view(db, config(request), run, response, now())
 
 
-def event(name: str, view: RunView, delta: str | None = None) -> str:
+def event(
+    name: str, view: RunView, delta: str | None = None, *, progress: str | None = None
+) -> str:
     data = view.model_dump(mode="json")
     if delta is not None:
         data["delta"] = delta
+    if progress:
+        data["tool_status"] = progress
     return f"id: {view.revision}\nevent: {name}\ndata: {json.dumps(data, ensure_ascii=True)}\n\n"
 
 
@@ -181,6 +207,7 @@ async def checkpoint(
     delta: str = "",
     state: RunState | None = None,
     code: str | None = None,
+    result: dict[str, object] | None = None,
 ) -> RunView:
     async with database(request).sessions.begin() as db:
         account, _ = await require_session(request, db, lock=True)
@@ -197,8 +224,9 @@ async def checkpoint(
                     response.content = candidate
                     run.revision += 1
             if state:
+                run.tool_result = result
                 service.finish(run, state, now(), code)
-        return service.run_view(run, response)
+        return await service.run_view(db, config(request), run, response, now())
 
 
 async def interrupted(request: Request, owner: UUID, run_id: UUID) -> None:
@@ -236,10 +264,39 @@ async def stream(
     context: list[tuple[str, str]],
     summary: str,
     context_market: MarketCode | None,
+    research_context: ResearchContext | None,
 ) -> AsyncIterator[str]:
     try:
         yield event("run_started", initial)
         async with asyncio.timeout(service.STREAM_SECONDS):
+            prompt = context[-1][1]
+            proposal = (
+                intents.screen_proposal(prompt)
+                if config(request).research_fixtures
+                else None
+            )
+            if proposal is not None:
+                view = await checkpoint(
+                    request,
+                    owner,
+                    run_id,
+                    delta="Review the proposed filters before opening Screener.",
+                    state="completed",
+                    result={"screen": proposal.model_dump(mode="json")},
+                )
+                yield event(view.state, view)
+                return
+            tool_context = research_context or (
+                intents.search_context(prompt)
+                if config(request).research_fixtures
+                else None
+            )
+            if tool_context:
+                async for update_event in research_stream(
+                    request, owner, run_id, initial, tool_context, prompt
+                ):
+                    yield update_event
+                return
             async for delta in FixtureProvider().stream(
                 context, summary, context_market
             ):
@@ -250,6 +307,12 @@ async def stream(
                 yield event("text_delta", view, delta)
         result = await checkpoint(request, owner, run_id, state="completed")
         yield event(result.state, result)
+    except Stopped:
+        try:
+            result = await checkpoint(request, owner, run_id)
+            yield event(result.state, result)
+        except (IdentityError, SQLAlchemyError):
+            return
     except IdentityError:
         # Session revoked or conversation deleted; do not send any more content.
         return
@@ -265,12 +328,89 @@ async def stream(
         await interrupted(request, owner, run_id)
 
 
+class Stopped(Exception):
+    pass
+
+
+async def research_stream(
+    request: Request,
+    owner: UUID,
+    run_id: UUID,
+    initial: RunView,
+    ctx: ResearchContext,
+    prompt: str,
+) -> AsyncIterator[str]:
+    label = {
+        "comparison": "Comparing selected companies…",
+        "financials": "Checking financial statements…",
+        "metric": "Checking financial metrics…",
+        "compound": "Calculating…",
+        "cagr": "Calculating…",
+        "sip": "Calculating…",
+        "return": "Calculating…",
+    }.get(ctx.kind, "Checking research context…")
+    yield event("tool_status", initial, progress=label)
+
+    async def before_turn() -> None:
+        view = await checkpoint(request, owner, run_id)
+        if view.state != "running":
+            raise Stopped
+
+    async def execute(context: ResearchContext) -> research_tools.Result:
+        async with database(request).sessions.begin() as db:
+            account, _ = await require_session(request, db, lock=True)
+            if account.id != owner:
+                raise service.missing()
+            await service.expire(db, owner, now())
+            run, _ = await service.get_run(db, owner, run_id)
+            if run.state != "running":
+                raise Stopped
+            return await research_tools.execute(
+                db, config(request), owner, context, now()
+            )
+
+    if intents.asks_live(prompt, ctx):
+        result = await checkpoint(
+            request,
+            owner,
+            run_id,
+            delta="Current market data is unavailable in this preview.",
+            state="completed",
+        )
+    else:
+        outcomes = await tool_loop.drive(
+            tool_loop.fixture_turn(ctx), execute, ctx, before_turn=before_turn
+        )
+        if not outcomes:
+            result = await checkpoint(
+                request,
+                owner,
+                run_id,
+                delta="No permitted evidence is available for this request. Check the context or try another question.",
+                state="completed",
+            )
+        else:
+            outcome = outcomes[0]
+            result = await checkpoint(
+                request,
+                owner,
+                run_id,
+                state="completed",
+                result={
+                    "context": outcome.context.model_dump(mode="json"),
+                    "proof": tool_loop.proof(outcome.result),
+                },
+            )
+    yield event(result.state, result)
+
+
 @router.get("/ai/runs/{run_id}/stream")
 async def run_stream(request: Request, run_id: UUID) -> StreamingResponse:
     fixtures(request)
     context: list[tuple[str, str]] = []
     summary = ""
     context_market: MarketCode | None = None
+    research_context = None
     claimed = False
     async with database(request).sessions.begin() as db:
         account, _ = await require_session(request, db, lock=True)
@@ -283,6 +423,11 @@ async def run_stream(request: Request, run_id: UUID) -> StreamingResponse:
             else:
                 rows = await service.messages(db, run.conversation_id)
                 context, summary = service.input_history(rows, run.prompt_id)
+                prompt = next(row for row in rows if row.id == run.prompt_id)
+                if prompt.research_context:
+                    research_context = tool_loop.context_type.validate_python(
+                        prompt.research_context
+                    )
                 context_market = cast(
                     MarketCode | None,
                     next(row.context_market for row in rows if row.id == run.prompt_id),
@@ -291,7 +436,7 @@ async def run_stream(request: Request, run_id: UUID) -> StreamingResponse:
                 run.revision += 1
                 run.expires_at = now() + timedelta(seconds=service.LEASE_SECONDS)
                 claimed = True
-        initial = service.run_view(run, response)
+        initial = await service.run_view(db, config(request), run, response, now())
 
     async def snapshot() -> AsyncIterator[str]:
         yield event(
@@ -299,7 +444,16 @@ async def run_stream(request: Request, run_id: UUID) -> StreamingResponse:
         )
 
     return StreamingResponse(
-        stream(request, owner, run_id, initial, context, summary, context_market)
+        stream(
+            request,
+            owner,
+            run_id,
+            initial,
+            context,
+            summary,
+            context_market,
+            research_context,
+        )
         if claimed
         else snapshot(),
         media_type="text/event-stream",

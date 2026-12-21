@@ -79,6 +79,8 @@ async def eligibility(
     source: NewsSource,
     now: datetime,
     private: bool,
+    *,
+    ai: bool = False,
 ) -> tuple[int, datetime] | None:
     display = (
         Operation.PRIVATE_DISPLAY
@@ -86,8 +88,13 @@ async def eligibility(
         else Operation.PUBLIC_DISPLAY
     )
     try:
-        storage, cache, view = await grants(
-            db, settings, source, (Operation.STORE, Operation.CACHE, display), lock=True
+        operations: tuple[Operation, ...] = (Operation.STORE, Operation.CACHE, display)
+        if ai:
+            if not source.synthetic:
+                return None
+            operations += (Operation.AI_PROCESS,)
+        storage, cache, view, *_ = await grants(
+            db, settings, source, operations, lock=True
         )
     except CatalogUnavailable:
         return None
@@ -169,6 +176,9 @@ async def page(
     sector: str | None,
     cursor: UUID | None,
     limit: int,
+    *,
+    ai: bool = False,
+    selected_id: UUID | None = None,
 ) -> NewsPage:
     selected = sources_for(settings, market)
     result = NewsPage(market=market, items=[], sources=[])
@@ -184,7 +194,9 @@ async def page(
     status_by = {}
     source_by = {}
     for source in selected:
-        allowed = await eligibility(db, settings, source, now, view != "all")
+        if ai and not source.synthetic:
+            continue
+        allowed = await eligibility(db, settings, source, now, view != "all", ai=ai)
         status = await source_status(
             db,
             source,
@@ -205,7 +217,7 @@ async def page(
         result.sources.append(status)
         status_by[source.scope.dataset_id] = status
         source_by[source.scope.dataset_id] = source
-    research = Research(db, settings, market, now)
+    research = Research(db, settings, market, now, ai=ai)
     catalog = (
         await research.rights_window(financial=False)
         if settings.research_fixtures
@@ -224,6 +236,8 @@ async def page(
         result.coverage_unavailable = True
         return result
     base = select(NewsItem).where(or_(*conditions))
+    if selected_id is not None:
+        base = base.where(NewsItem.id == selected_id)
     result.sectors = list(
         await db.scalars(
             base.with_only_columns(NewsItem.sector)

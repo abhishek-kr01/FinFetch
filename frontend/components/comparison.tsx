@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { AppShell } from "@/components/app-shell";
+import { AskAi } from "@/components/ask-ai";
 import { ComparisonPicker } from "@/components/comparison-picker";
 import { ComparisonTables } from "@/components/comparison-table";
 import { ComparisonPerformance } from "@/components/comparison-performance";
@@ -127,6 +128,15 @@ export function Comparison({
               and fiscal periods.
             </p>
             <p className="secondary-text text-sm">Synthetic example data</p>
+            {result &&
+              result.columns.length >= 2 &&
+              result.columns.every((column) => column.listing) && (
+                <AskAi
+                  context={{ kind: "comparison", spec }}
+                  question="Explain the comparable annual metrics for these companies."
+                  from={comparisonHref(market, selected, performance)}
+                />
+              )}
           </div>
           <ResearchSave
             key={account.data?.session_scope ?? "guest"}

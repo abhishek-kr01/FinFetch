@@ -180,6 +180,18 @@ uv run --locked python -m finfetch.ai.provider
 
 The probe sends a fixed non-sensitive question only, reserves one call per rolling 24 hours and reports a boolean result. The provider must have at least 512 input tokens/minute and a positive request allowance. No browser route enables this probe. No billing, grounding, attachment or private conversation transfer is enabled.
 
+### Local contextual Ask AI (M6B)
+
+On the disposable V2 test database, enable `FINFETCH_RESEARCH_FIXTURES=true` alongside the authentication and AI fixture settings. Seed the synthetic catalog, observations and any news, reports or events needed for the test using the earlier commands. Explicitly provision local AI-processing grants for the seeded fixture datasets from `backend/`:
+
+```text
+uv run --locked python -m finfetch.ai.fixtures
+```
+
+The command respects the current storage grant and leaves existing denials, revocations and expirations intact. It grants local processing only. The calculator handoff needs the AI fixture setting and uses user-entered hypothetical values. Contextual Ask AI opens an editable draft and starts a run only after Send. Verify a proposed screener filter before selecting Apply filters.
+
+Application tool calls use a deterministic local Gemini-format transport. The separate native calculator roundtrip can be tested with `python -m finfetch.ai.provider --financial-tools` after the owner confirms the Free/unbilled tier and quotas and authorizes that fixed synthetic probe. It reserves two requests and up to 16,384 input tokens in a rolling 24-hour window shared with the M6A probe, with no automatic retry. Keep the probe disabled until then. No user, watchlist or source dataset content is sent by either probe.
+
 ## Verification
 
 From `backend/`, run:

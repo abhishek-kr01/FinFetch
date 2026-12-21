@@ -91,6 +91,7 @@ class RequestMetadata:
             path == "/api/v1/conversations"
             or path.startswith("/api/v1/conversations/")
             or path.startswith("/api/v1/ai/runs/")
+            or path == "/api/v1/ai/context"
         )
         body_bytes = 0
 

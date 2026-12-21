@@ -2,6 +2,7 @@
 
 import { useRef } from "react";
 import Link from "next/link";
+import { AskAi } from "@/components/ask-ai";
 import { useQuery } from "@tanstack/react-query";
 import type { Listing } from "@/lib/api/catalog";
 import {
@@ -315,7 +316,24 @@ export function CompanyStatements({
       className="panel max-w-3xl space-y-4 p-4 sm:p-6"
       aria-labelledby="company-statement"
     >
-      <h2 id="company-statement">Financial statements</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="company-statement">Financial statements</h2>
+        {selected && (
+          <AskAi
+            context={{
+              kind: "financials",
+              market: row.market,
+              instrument_id: row.instrument_id,
+              statement: kind,
+              cadence,
+              period_end: selected.period_end,
+              revision,
+            }}
+            question={`Explain this ${statements[kind].label.toLowerCase()}.`}
+            from={original ? `${href}&revision=original` : href}
+          />
+        )}
+      </div>
       <nav aria-label="Statement type" className="flex flex-wrap gap-2">
         {(Object.keys(statements) as StatementKind[]).map((value) => (
           <Link
@@ -443,7 +461,22 @@ export function CompanyAnalysis({ row }: { row: Listing }) {
       className="panel max-w-3xl space-y-4 p-4 sm:p-6"
       aria-labelledby="company-margin"
     >
-      <h2 id="company-margin">Net margin</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="company-margin">Net margin</h2>
+        {metric?.value != null && period && (
+          <AskAi
+            context={{
+              kind: "metric",
+              metric: "net_margin",
+              market: row.market,
+              instrument_id: row.instrument_id,
+              period_end: period.period_end,
+            }}
+            question="Explain this company's net profit margin."
+            from={companyHref(row.instrument_id, row.market, "analysis")}
+          />
+        )}
+      </div>
       {period && <StatementContext data={period} />}
       {metric?.value != null && period ? (
         <p className="text-xl font-semibold tabular-nums">

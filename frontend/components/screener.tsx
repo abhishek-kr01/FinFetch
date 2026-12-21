@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useAccount } from "@/components/account/provider";
 import { AppShell } from "@/components/app-shell";
+import { AskAi } from "@/components/ask-ai";
 import { MarketSelector } from "@/components/market-selector";
 import { ScreenerResults } from "@/components/screener-results";
 import { ScreenerSave } from "@/components/screener-save";
@@ -497,6 +498,13 @@ export function Screener({ initial }: { initial: ScreenSpec }) {
               rows.length > 0 &&
               ` · Sorted by ${applied.sort.field === "company" ? "company" : applied.sort.field === "period_end" ? "fiscal year-end" : labels[applied.sort.field].toLowerCase()}, ${applied.sort.direction === "asc" ? "ascending" : "descending"}`}
           </p>
+          {ready && (
+            <AskAi
+              context={{ kind: "screener", spec: applied }}
+              question="Which listings match these applied filters?"
+              from={screenerHref(applied)}
+            />
+          )}
           {!loading && !unavailable && (query.isError || rejected) && (
             <button
               type="button"

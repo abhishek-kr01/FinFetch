@@ -2,10 +2,19 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
+from finfetch.ai.research_context import ContextLabel, ListingChoice, ResearchContext
 from finfetch.market.contracts import MarketCode
 from finfetch.market.fixtures import LISTINGS
+from finfetch.market.screen_contracts import ScreenSpec
 
 RunState = Literal["queued", "running", "completed", "failed", "cancelled"]
 Mode = Literal["off", "fixture"]
@@ -35,6 +44,13 @@ class Rename(Input):
 class Ask(Input):
     content: Prompt
     context_market: MarketCode | None = None
+    research_context: ResearchContext | None = None
+
+    @model_validator(mode="after")
+    def one_context(self) -> "Ask":
+        if self.context_market and self.research_context:
+            raise ValueError("Choose one research context.")
+        return self
 
     @field_validator("content")
     @classmethod
@@ -88,6 +104,8 @@ class RunView(BaseModel):
     finished_at: datetime | None
     revision: int
     content: str
+    screen_proposal: ScreenSpec | None = None
+    choices: list[ListingChoice] = Field(default_factory=list)
     mode: Literal["fixture"] = "fixture"
 
 
@@ -100,6 +118,8 @@ class MessageView(BaseModel):
     replaces_id: UUID | None
     context: ContextReference | None
     run: RunView | None
+    research: ContextLabel | None = None
+    research_context: ResearchContext | None = None
 
 
 class History(BaseModel):
@@ -115,5 +135,6 @@ class Status(BaseModel):
     active_run: RunView | None = None
     message_limit: int = 2000
     live_inference: Literal[False] = False
+    research_tools: bool = False
     attachments: Literal[False] = False
     grounding: Literal[False] = False

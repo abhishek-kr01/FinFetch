@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
@@ -11,6 +12,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from finfetch.db import Base
@@ -58,6 +60,9 @@ class Message(Base):
     role: Mapped[str] = mapped_column(String(9))
     content: Mapped[str] = mapped_column(Text)
     context_market: Mapped[str | None] = mapped_column(String(2))
+    research_context: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True)
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
@@ -105,6 +110,7 @@ class Run(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reserved_tokens: Mapped[int]
     revision: Mapped[int] = mapped_column(default=0)
+    tool_result: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class Usage(Base):
