@@ -26,6 +26,7 @@ from finfetch.ai.contracts import (
     fixture_context,
 )
 from finfetch.ai.models import ACTIVE_STATES, Message, Run
+from finfetch.ai.presentation import Presentation
 from finfetch.ai.provider import FixtureProvider
 from finfetch.ai.research_context import ContextLabel, ResearchContext
 from finfetch.identity.models import Account
@@ -64,6 +65,55 @@ async def status(request: Request, owner: Owner) -> Status:
         research_tools=enabled and config(request).research_fixtures,
         attachments=attachments.enabled(config(request)),
     )
+
+
+@router.post("/ai/runs/{run_id}/export")
+async def export_response(
+    request: Request, owner: Owner, run_id: UUID
+) -> dict[str, str]:
+    db, account = owner
+    run, response = await service.get_run(db, account, run_id)
+    view = await service.run_view(db, config(request), run, response, now())
+    if not view.can_export:
+        raise IdentityError(
+            403,
+            "export_unavailable",
+            "Current source permissions restrict copying and export.",
+        )
+    output = [view.content]
+    if view.presentation is None:
+        return {"text": view.content}
+    output.append(view.presentation.title)
+    output.extend(
+        f"{row.label}: {row.value} {row.unit} · {row.scope} [{', '.join(row.refs)}]"
+        for row in view.presentation.rows
+    )
+    output.extend(
+        f"[{source.id}] {source.label} · {source.details}"
+        for source in view.presentation.citations
+    )
+    return {"text": "\n".join(output)}
+
+
+@router.post("/ai/runs/{run_id}/save")
+async def save_response(request: Request, owner: Owner, run_id: UUID) -> RunView:
+    db, account = owner
+    run, response = await service.get_run(db, account, run_id)
+    view = await service.run_view(db, config(request), run, response, now())
+    if not view.can_save:
+        raise IdentityError(
+            403, "save_unavailable", "Current evidence is unavailable for saving."
+        )
+    run.saved_at = now()
+    return view.model_copy(update={"saved": True})
+
+
+@router.delete("/ai/runs/{run_id}/save")
+async def unsave_response(owner: Owner, run_id: UUID) -> Response:
+    db, account = owner
+    run, _ = await service.get_run(db, account, run_id)
+    run.saved_at = None
+    return Response(status_code=204)
 
 
 @router.post("/files", status_code=201)
@@ -405,7 +455,10 @@ async def stream(
                 if attachments.upload_slots.locked():
                     raise IdentityError(429, "attachment_busy", "Try again shortly.")
                 async with attachments.upload_slots:
-                    answer = await attachments.analyze(rows, selected_files)
+                    presentations: list[Presentation] = []
+                    answer = await attachments.analyze(
+                        rows, selected_files, presentations
+                    )
                 if research_context is not None or context_market is not None:
                     answer = (
                         "Local file preview only. Combined research-context interpretation requires authorized inference.\n\n"
@@ -418,11 +471,27 @@ async def stream(
                     owner,
                     run_id,
                     state="completed",
-                    result={"attachment": True, "answer": answer},
+                    result={
+                        "attachment": True,
+                        "answer": answer,
+                        "presentation": presentations[0].model_dump(mode="json")
+                        if presentations
+                        else None,
+                    },
                 )
                 yield event(view.state, view)
                 return
             prompt = context[-1][1]
+            if intents.previous_year(prompt) and research_context is None:
+                result = await checkpoint(
+                    request,
+                    owner,
+                    run_id,
+                    delta="Which company and annual reporting period should I use? Select a company or start from its financial statement.",
+                    state="completed",
+                )
+                yield event(result.state, result)
+                return
             proposal = (
                 intents.screen_proposal(prompt)
                 if config(request).research_fixtures
@@ -458,7 +527,9 @@ async def stream(
                     yield event(view.state, view)
                     return
                 yield event("text_delta", view, delta)
-        result = await checkpoint(request, owner, run_id, state="completed")
+        result = await checkpoint(
+            request, owner, run_id, state="completed", result={"educational": True}
+        )
         yield event(result.state, result)
     except Stopped:
         try:
@@ -565,6 +636,10 @@ async def research_stream(
                 result={
                     "context": outcome.context.model_dump(mode="json"),
                     "proof": tool_loop.proof(outcome.result),
+                    "presentation_proof": tool_loop.presentation_proof(outcome.result),
+                    "period_end": outcome.result.period_end.isoformat()
+                    if outcome.result.period_end
+                    else None,
                 },
             )
     yield event(result.state, result)

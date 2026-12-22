@@ -102,6 +102,49 @@ export const run = z.object({
     .array(z.object({ label: z.string(), market, instrument_id: uuid }))
     .max(10)
     .optional(),
+  presentation: z
+    .object({
+      kind: z.enum(["metric", "table", "chart", "sources"]),
+      title: z.string(),
+      rows: z
+        .array(
+          z.object({
+            label: z.string(),
+            value: z.string().regex(/^-?\d+(?:\.\d+)?$/),
+            unit: z.string(),
+            scope: z.string(),
+            refs: z.array(z.string()).max(60),
+          }),
+        )
+        .max(60),
+      citations: z
+        .array(
+          z.object({ id: z.string(), label: z.string(), details: z.string() }),
+        )
+        .max(60),
+    })
+    .refine(
+      (data) =>
+        new Set(data.citations.map((item) => item.id)).size ===
+          data.citations.length &&
+        data.rows.every(
+          (row) =>
+            row.refs.length > 0 &&
+            row.refs.every((id) =>
+              data.citations.some((item) => item.id === id),
+            ),
+        ),
+    )
+    .nullish(),
+  suggestions: z
+    .array(
+      z.object({ question: z.string(), context: researchReference.nullable() }),
+    )
+    .max(4)
+    .optional(),
+  can_export: z.boolean().optional(),
+  can_save: z.boolean().optional(),
+  saved: z.boolean().optional(),
 });
 const message = z.object({
   id: uuid,
@@ -137,6 +180,8 @@ export type AiContext = z.infer<typeof context>;
 export type Conversation = z.infer<typeof conversation>;
 export type AiMessage = z.infer<typeof message>;
 export type AiRun = z.infer<typeof run>;
+export type Presentation = NonNullable<AiRun["presentation"]>;
+export type Suggestion = NonNullable<AiRun["suggestions"]>[number];
 export type AiStatus = z.infer<typeof status>;
 export type AiHistory = z.infer<typeof history>;
 export type ResearchReference = z.infer<typeof researchReference>;
@@ -215,6 +260,27 @@ function change<S extends z.ZodType>(
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+}
+export async function exportAiResponse(csrf: string, id: string) {
+  const result = await change(
+    `/ai/runs/${uuid.parse(id)}/export`,
+    z.object({ text: z.string().max(40_000) }),
+    200,
+    csrf,
+    "POST",
+  );
+  return result.text;
+}
+export function saveAiResponse(csrf: string, id: string, saved: boolean) {
+  if (saved)
+    return change(
+      `/ai/runs/${uuid.parse(id)}/save`,
+      z.undefined(),
+      204,
+      csrf,
+      "DELETE",
+    );
+  return change(`/ai/runs/${uuid.parse(id)}/save`, run, 200, csrf, "POST");
 }
 export function createConversation(csrf: string) {
   return change("/conversations", conversation, 201, csrf, "POST");

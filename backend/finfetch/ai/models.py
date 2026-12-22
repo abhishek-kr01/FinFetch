@@ -136,6 +136,7 @@ class Run(Base):
     reserved_tokens: Mapped[int]
     revision: Mapped[int] = mapped_column(default=0)
     tool_result: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    saved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Usage(Base):

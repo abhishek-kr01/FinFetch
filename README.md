@@ -206,6 +206,18 @@ uv run --locked python -m finfetch.ai.attachments
 
 The separate `uv run --locked python -m finfetch.ai.provider --multimodal` probe is restricted to a generated blank PDF, red image and two synthetic numeric cells. It shares the existing verified-free project reservation gate and reserves one request and 8,192 input tokens. Keep it disabled until the owner authorizes the probe. No uploads, user questions or private data reach that path. Keep public upload and private document processing disabled until storage, malware controls, privacy requirements and project permissions are verified.
 
+### Local structured FinFetch AI responses (M6D)
+
+Use the isolated M6B/M6C fixture setup and migration head. FinFetch presents exact server-projected financial values, source details, selected file references and supported historical chart data. Source and file permissions are checked again when history, saved responses or export actions are requested. Related questions prefill an editable draft. The user explicitly sends the question.
+
+For FinFetch-created synthetic market fixtures only, explicitly provision the separate local export operation using the same verified fixture database:
+
+```text
+uv run --locked python -m finfetch.ai.fixtures --export
+```
+
+This respects existing current rights versions, denials, revocations and expiration. Other providers remain gated. Copy and text download use the server-authorized response projection; saving stores an owned marker on the existing response, subject to its current evidence and retention. Library browsing follows in M7. Private file processing and live Gemini inference remain disabled.
+
 ## Verification
 
 From `backend/`, run:

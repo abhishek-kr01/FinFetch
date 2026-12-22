@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal, cast
 from uuid import UUID, uuid4
 
@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from finfetch.ai import attachments, research_tools, tool_loop
+from finfetch.ai import attachments, intents, research_tools, tool_loop
 from finfetch.ai.contracts import (
     Ask,
     ConversationView,
@@ -23,10 +23,22 @@ from finfetch.ai.contracts import (
     fixture_context,
 )
 from finfetch.ai.models import ACTIVE_STATES, Conversation, Message, Run, Usage
-from finfetch.ai.research_context import ContextLabel, ListingChoice
+from finfetch.ai.presentation import Presentation, Suggestion
+from finfetch.ai.research_context import (
+    CalculatorContext,
+    CompareContext,
+    ContextLabel,
+    ListingChoice,
+    ListingContext,
+    ResearchContext,
+)
 from finfetch.identity.service import IdentityError
-from finfetch.market.contracts import MarketCode
+from finfetch.market.contracts import CatalogScope, MarketCode, Operation
+from finfetch.market.fixtures import dataset_id
+from finfetch.market.models import Dataset
+from finfetch.market.research_contracts import StatementKind
 from finfetch.market.screen_contracts import ScreenSpec
+from finfetch.market.service import CatalogUnavailable, require_catalog_right
 from finfetch.settings import Settings
 
 MAX_CONVERSATIONS = 50
@@ -121,6 +133,9 @@ async def run_view(
     content = response.content
     proposal = None
     choices: list[ListingChoice] = []
+    presentation = None
+    suggestions: list[Suggestion] = []
+    can_export = can_save = False
     stored = run.tool_result
     if stored and "attachment" in stored:
         prompt = await db.get(Message, run.prompt_id)
@@ -136,10 +151,30 @@ async def run_view(
                 at,
             )
             content = str(stored.get("answer", ""))
+            if stored.get("presentation") and run.state == "completed":
+                presentation = Presentation.model_validate(stored["presentation"])
+                can_save = can_export = True
         except IdentityError:
             content = (
                 "File expired, deleted or unavailable. Re-attach a file to ask again."
             )
+    elif stored and "educational" in stored:
+        prompt = await db.get(Message, run.prompt_id)
+        if (
+            settings.ai_fixtures
+            and run.state == "completed"
+            and prompt
+            and prompt.context_market is None
+        ):
+            can_save = can_export = True
+            suggestions = [
+                Suggestion(question=text)
+                for text in (
+                    "How do revenue and profit differ?",
+                    "How do I read financial statements?",
+                    "What does compound interest mean?",
+                )
+            ]
     elif stored and "screen" in stored:
         if settings.ai_fixtures and settings.research_fixtures:
             proposal = ScreenSpec.model_validate(stored["screen"])
@@ -154,6 +189,15 @@ async def run_view(
                 if tool_loop.proof(result) == stored["proof"]:
                     content = tool_loop.display(result)
                     choices = list(result.choices)
+                    if result.presentation is not None and tool_loop.presentation_proof(
+                        result
+                    ) == stored.get("presentation_proof"):
+                        presentation = result.presentation
+                        can_save = run.state == "completed"
+                        can_export = can_save and await export_allowed(
+                            db, settings, ctx, result
+                        )
+                        suggestions = followups(ctx) if can_save else []
         except (
             ValidationError,
             research_tools.ToolUnavailable,
@@ -174,7 +218,70 @@ async def run_view(
         content=content,
         screen_proposal=proposal,
         choices=choices,
+        presentation=presentation,
+        suggestions=suggestions,
+        can_export=can_export,
+        can_save=can_save,
+        saved=run.saved_at is not None,
     )
+
+
+async def export_allowed(
+    db: AsyncSession,
+    settings: Settings,
+    ctx: ResearchContext,
+    result: research_tools.Result,
+) -> bool:
+    if isinstance(ctx, CalculatorContext):
+        return settings.ai_fixtures
+    if not isinstance(ctx, (ListingContext, CompareContext)):
+        return False
+    markets = (
+        {ctx.market}
+        if isinstance(ctx, ListingContext)
+        else {item.market for item in ctx.spec.listings}
+    )
+    ids = {dataset_id(market) for market in markets} | {
+        source.dataset_id for source in result.sources
+    }
+    try:
+        for id_ in sorted(ids):
+            dataset = await db.get(Dataset, id_)
+            if dataset is None or dataset.feed_scope != "synthetic":
+                return False
+            await require_catalog_right(
+                db,
+                settings,
+                CatalogScope(id_, cast(MarketCode, dataset.market_code)),
+                Operation.EXPORT,
+                capability=dataset.capability,
+                lock=True,
+            )
+    except CatalogUnavailable:
+        return False
+    return True
+
+
+def followups(ctx: ResearchContext) -> list[Suggestion]:
+    if isinstance(ctx, ListingContext):
+        statements: tuple[tuple[str, StatementKind], ...] = (
+            ("Show the annual income statement.", "income"),
+            ("Show the annual balance sheet.", "balance"),
+            ("Show the annual cash flow statement.", "cash-flow"),
+        )
+        return [
+            Suggestion(
+                question=question,
+                context=ListingContext(
+                    kind="financials",
+                    market=ctx.market,
+                    instrument_id=ctx.instrument_id,
+                    statement=statement,
+                ),
+            )
+            for question, statement in statements
+        ]
+    return []
 
 
 async def expire(db: AsyncSession, owner: UUID, at: datetime) -> None:
@@ -402,6 +509,51 @@ async def start(
             409, "run_active", "Stop or finish the current response first."
         )
     rows = await messages(db, conversation.id)
+    if (
+        body
+        and not target
+        and not body.attachments
+        and intents.previous_year(body.content)
+    ):
+        # Only the immediately preceding owned, verified annual statement
+        # establishes the fiscal period. Missing or ambiguous context abstains.
+        selected_context = body.research_context
+        body = body.model_copy(
+            update={"research_context": None, "context_market": None}
+        )
+        prior = rows[-1] if rows else None
+        if prior and prior.role == "assistant":
+            previous_run = await db.scalar(
+                select(Run).where(Run.response_id == prior.id, Run.owner_id == owner)
+            )
+            if previous_run and previous_run.tool_result:
+                stored = previous_run.tool_result
+                view = await run_view(db, settings, previous_run, prior, at)
+                if (
+                    view.presentation
+                    and stored.get("period_end")
+                    and stored.get("context")
+                ):
+                    ctx = tool_loop.context_type.validate_python(stored["context"])
+                    if (
+                        isinstance(ctx, ListingContext)
+                        and ctx.kind in ("company", "financials")
+                        and ctx.cadence == "annual"
+                        and (selected_context is None or selected_context == ctx)
+                    ):
+                        end = date.fromisoformat(stored["period_end"])
+                        try:
+                            earlier = end.replace(year=end.year - 1)
+                        except ValueError:
+                            earlier = end.replace(year=end.year - 1, day=28)
+                        body = body.model_copy(
+                            update={
+                                "research_context": ctx.model_copy(
+                                    update={"period_end": earlier}
+                                ),
+                                "context_market": None,
+                            }
+                        )
     selected = next((row for row in rows if row.id == target), None) if target else None
     if target is not None and (
         selected is None or selected.role != ("user" if body else "assistant")

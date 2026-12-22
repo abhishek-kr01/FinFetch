@@ -69,6 +69,37 @@ test("Ask AI hands off hypothetical inputs privately and waits for explicit Send
     page.getByRole("article", { name: "FinFetch AI response" }),
   ).toContainText("Annualized growth: 25%");
   expect(writes).toHaveLength(2);
+  const answer = page.getByRole("article", { name: "FinFetch AI response" });
+  await expect(
+    answer.getByRole("region", { name: "Structured evidence" }),
+  ).toContainText("25 %");
+  await answer.getByRole("button", { name: "Inspect source 1" }).click();
+  await expect(page.getByRole("dialog", { name: "Source 1" })).toContainText(
+    "FinFetch calculator",
+  );
+  await page.keyboard.press("Escape");
+  await expect(
+    answer.getByRole("button", { name: "Inspect source 1" }),
+  ).toBeFocused();
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await answer.getByRole("button", { name: "Copy", exact: true }).click();
+  await expect(answer.getByRole("status")).toContainText(
+    "Copied to clipboard.",
+  );
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(
+    "Annualized growth: 25%",
+  );
+  await answer.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(
+    answer.getByRole("button", { name: "Unsave", exact: true }),
+  ).toBeVisible();
+  const download = page.waitForEvent("download");
+  await answer.getByRole("button", { name: "Export", exact: true }).click();
+  expect((await download).suggestedFilename()).toBe("finfetch-response.txt");
+  await answer.getByRole("button", { name: "Unsave", exact: true }).click();
+  await expect(
+    answer.getByRole("button", { name: "Save", exact: true }),
+  ).toBeVisible();
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ colorScheme: "dark" });
   await accessibility(page);
@@ -108,6 +139,18 @@ test("Ask AI hands off hypothetical inputs privately and waits for explicit Send
     await expect(
       page.getByRole("article", { name: "FinFetch AI response" }),
     ).toContainText("Synthetic net margin:");
+    const researchAnswer = page.getByRole("article", {
+      name: "FinFetch AI response",
+    });
+    await expect(
+      researchAnswer.getByRole("region", { name: "Structured evidence" }),
+    ).toBeVisible();
+    await researchAnswer
+      .getByRole("button", { name: "Show the annual income statement." })
+      .click();
+    await expect(
+      page.getByRole("textbox", { name: "Ask a financial question" }),
+    ).toHaveValue("Show the annual income statement.");
     await page
       .getByRole("textbox", { name: "Ask a financial question" })
       .fill("Show US companies with net margin of at least 10%");
@@ -121,6 +164,59 @@ test("Ask AI hands off hypothetical inputs privately and waits for explicit Send
     await review.getByRole("button", { name: "Apply filters" }).click();
     await expect(page).toHaveURL(/\/explore\/screener\?market=US/);
     await expect(page.getByRole("heading", { name: "Screener" })).toBeVisible();
+    const auth = await page.request.get("/api/v1/auth/context");
+    const csrf = (await auth.json()).csrf as string;
+    const headers = {
+      Origin: "http://127.0.0.1:3100",
+      "X-FinFetch-CSRF": csrf,
+    };
+    const created = await page.request.post("/api/v1/conversations", {
+      headers,
+    });
+    expect(created.status()).toBe(201);
+    const cid = (await created.json()).id as string;
+    const submitted = await page.request.post(
+      `/api/v1/conversations/${cid}/messages`,
+      {
+        headers: { ...headers, "Idempotency-Key": randomUUID() },
+        data: {
+          content: "Show historical prices.",
+          research_context: {
+            kind: "chart",
+            market: "US",
+            instrument_id: listing.instrument_id,
+            start: "2024-06-17",
+            through: "2024-06-21",
+            adjustment: "split_adjusted",
+          },
+        },
+      },
+    );
+    expect(submitted.status()).toBe(202);
+    await page.goto("/ai");
+    await expect(
+      page.getByRole("region", { name: "Structured evidence" }),
+    ).toBeVisible();
+    const chart = page.getByText("View accessible chart data", { exact: true });
+    await expect(chart).toBeVisible();
+    await chart.click();
+    await expect(
+      page.getByRole("region", {
+        name: "Synthetic historical daily closes values",
+      }),
+    ).toContainText("USD");
+    await accessibility(page);
+    await page.screenshot({
+      path: testInfo.outputPath("structured-chart-phone.png"),
+      fullPage: true,
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ colorScheme: "light" });
+    await accessibility(page);
+    await page.screenshot({
+      path: testInfo.outputPath("structured-chart-desktop.png"),
+      fullPage: true,
+    });
   }
 });
 

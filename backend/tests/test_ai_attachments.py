@@ -365,6 +365,11 @@ def test_owned_attachment_lifecycle_and_revocation(settings: Settings) -> None:
         history = owner.get(f"/api/v1/conversations/{cid}").json()["messages"]
         assert history[0]["attachments"][0]["selection"]["cell_range"] == "B2:B3"
         assert "12.30" in history[1]["content"]
+        presentation = history[1]["run"]["presentation"]
+        assert presentation["rows"][0]["value"] == "12.30"
+        assert "B2, B3" in presentation["citations"][0]["details"]
+        assert send(owner, f"/ai/runs/{run_id}/save").status_code == 200
+        assert send(owner, f"/ai/runs/{run_id}/export").status_code == 200
         assert send(owner, f"/files/{fid}", method="DELETE").status_code == 204
         assert owner.get(path).status_code == 404
         refreshed = owner.get(f"/api/v1/conversations/{cid}").json()["messages"]
@@ -372,6 +377,8 @@ def test_owned_attachment_lifecycle_and_revocation(settings: Settings) -> None:
         assert "Calculate the synthetic amounts." == refreshed[0]["content"]
         assert "12.30" not in refreshed[1]["content"]
         assert "unavailable" in refreshed[1]["content"]
+        assert refreshed[1]["run"]["presentation"] is None
+        assert send(owner, f"/ai/runs/{run_id}/export").status_code == 403
         assert "12.30" not in owner.get(f"/api/v1/ai/runs/{run_id}/stream").text
         assert start(owner, cid, [reference]).status_code == 422
 

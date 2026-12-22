@@ -1,5 +1,6 @@
 import asyncio
 import json
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 import httpx
@@ -415,6 +416,19 @@ def test_research_routes_validate_context_and_withhold_revoked_evidence(
                         )
                         assert "split adjusted" in tool_loop.display(chart)
                         assert all(item.rights_version == 1 for item in chart.sources)
+                        assert chart.presentation is not None
+                        actual_series = await Research(
+                            db, configured, market, now
+                        ).candles(
+                            row.instrument_id,
+                            FIRST_SESSION,
+                            LAST_SESSION,
+                            "split_adjusted",
+                            LAST_CLOSE[market],
+                        )
+                        assert [
+                            Decimal(point.value) for point in chart.presentation.rows
+                        ] == [point.close for point in actual_series.bars]
                         statement = await research_tools.execute(
                             db,
                             configured,
@@ -528,6 +542,77 @@ def test_research_routes_validate_context_and_withhold_revoked_evidence(
                 assert "Source: FinFetch synthetic dataset" in result.text
                 detail = (await client.get("/api/v1" + path)).json()
                 assert "Synthetic net margin:" in detail["messages"][-1]["content"]
+                view = detail["messages"][-1]["run"]
+                structured = view["presentation"]
+                assert structured["kind"] == "metric"
+                assert structured["rows"][0]["unit"] == "%"
+                assert set(structured["rows"][0]["refs"]) == {
+                    item["id"] for item in structured["citations"]
+                }
+                assert view["can_save"] and not view["can_export"]
+                assert len(view["suggestions"]) == 3
+                assert all(
+                    item["context"]["instrument_id"] == metric_context["instrument_id"]
+                    for item in view["suggestions"]
+                )
+                assert (await send(client, f"/ai/runs/{rid}/export")).status_code == 403
+                assert (await send(stranger, f"/ai/runs/{rid}/save")).status_code == 404
+                assert (
+                    await send(stranger, f"/ai/runs/{rid}/export")
+                ).status_code == 404
+                assert (await send(client, f"/ai/runs/{rid}/save")).json()[
+                    "saved"
+                ] is True
+                async with dbs.sessions.begin() as db:
+                    assert await grant(db, configured, export=True) == 10
+                    assert await grant(db, configured, export=True) == 0
+                exported = await send(client, f"/ai/runs/{rid}/export")
+                assert exported.status_code == 200
+                assert structured["rows"][0]["value"] in exported.json()["text"]
+                async with dbs.sessions.begin() as db:
+                    await db.execute(
+                        update(DatasetRight)
+                        .where(
+                            DatasetRight.dataset_id == financial_dataset_id("US"),
+                            DatasetRight.operation == Operation.EXPORT,
+                        )
+                        .values(revoked_at=await database_time(db))
+                    )
+                    assert await grant(db, configured, export=True) == 0
+                assert (await send(client, f"/ai/runs/{rid}/export")).status_code == 403
+                still_readable = (await client.get("/api/v1" + path)).json()[
+                    "messages"
+                ][-1]["run"]
+                assert (
+                    still_readable["presentation"] and not still_readable["can_export"]
+                )
+                previous_chat = (await send(client, "/conversations")).json()["id"]
+                previous_path = f"/conversations/{previous_chat}/messages"
+                report = await send(
+                    client,
+                    previous_path,
+                    {
+                        "content": "Show annual financials",
+                        "research_context": metric_context | {"kind": "financials"},
+                    },
+                )
+                assert report.status_code == 202
+                await client.get(f"/api/v1/ai/runs/{report.json()['id']}/stream")
+                follow = await send(
+                    client, previous_path, {"content": "What about last year?"}
+                )
+                assert follow.status_code == 202
+                follow_reply = await client.get(
+                    f"/api/v1/ai/runs/{follow.json()['id']}/stream"
+                )
+                assert "No permitted evidence" in follow_reply.text
+                follow_history = (
+                    await client.get(f"/api/v1/conversations/{previous_chat}")
+                ).json()
+                assert (
+                    follow_history["messages"][-2]["research_context"]["period_end"]
+                    == "2023-03-31"
+                )
                 async with dbs.sessions.begin() as db:
                     stored = await db.get(Message, UUID(run["response_id"]))
                     assert stored and stored.content == ""
@@ -546,6 +631,10 @@ def test_research_routes_validate_context_and_withhold_revoked_evidence(
                     == "Research context unavailable"
                 )
                 assert "no longer available" in detail["messages"][-1]["content"]
+                assert detail["messages"][-1]["run"]["presentation"] is None
+                assert not detail["messages"][-1]["run"]["can_export"]
+                assert (await send(client, f"/ai/runs/{rid}/export")).status_code == 403
+                assert (await send(client, f"/ai/runs/{rid}/save")).status_code == 403
                 assert (
                     "Synthetic net margin:"
                     not in (await client.get(f"/api/v1/ai/runs/{rid}/stream")).text

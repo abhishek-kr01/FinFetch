@@ -747,6 +747,7 @@ class Research:
         cadence: StatementCadence,
         *,
         derive: bool = False,
+        period_end: date | None = None,
     ) -> tuple[StatementView, dict[str, FinancialFact]]:
         result = StatementView(
             issuer_id=issuer_id,
@@ -770,7 +771,14 @@ class Research:
         if response.reason or len(response.facts) > 200:
             result.reason = response.reason or "statement_limit_exceeded"
             return result, {}
-        facts = response.facts
+        facts = [
+            fact
+            for fact in response.facts
+            if period_end is None or fact.period_end == period_end
+        ]
+        if not facts:
+            result.reason = "no_permitted_facts"
+            return result, {}
         # The newest eligible reporting period and filing publication win. A tie
         # across different filings, or incompatible facts within a filing, fails closed.
         priority = max((fact.period_end, fact.filing.published_at) for fact in facts)

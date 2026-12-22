@@ -12,6 +12,7 @@ from pydantic import (
 )
 
 from finfetch.ai.attachment_contracts import FileView, Limits, Selection
+from finfetch.ai.presentation import Presentation, Suggestion
 from finfetch.ai.research_context import ContextLabel, ListingChoice, ResearchContext
 from finfetch.market.contracts import MarketCode
 from finfetch.market.fixtures import LISTINGS
@@ -110,6 +111,11 @@ class RunView(BaseModel):
     content: str
     screen_proposal: ScreenSpec | None = None
     choices: list[ListingChoice] = Field(default_factory=list)
+    presentation: Presentation | None = None
+    suggestions: list[Suggestion] = Field(default_factory=list)
+    can_export: bool = False
+    can_save: bool = False
+    saved: bool = False
     mode: Literal["fixture"] = "fixture"
 
 

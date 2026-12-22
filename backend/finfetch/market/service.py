@@ -99,7 +99,7 @@ async def require_catalog_right(
             Operation.CACHE,
             Operation.DERIVE,
         )
-        if operation == Operation.AI_PROCESS:
+        if operation in (Operation.AI_PROCESS, Operation.EXPORT):
             enabled = (
                 settings.ai_fixtures
                 and settings.research_fixtures

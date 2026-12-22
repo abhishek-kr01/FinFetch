@@ -89,7 +89,13 @@ jobs:
         run: |
           failed=0
           npm --prefix frontend audit --audit-level=high || failed=1
-          uv run --project backend --locked pip-audit --strict --progress-spinner off || failed=1
+          # Owner-approved development-only exception, pending the Pillow 13.1.0 release.
+          # Remove when patched, and before release. Strict audit still applies elsewhere.
+          audit_args=()
+          if [[ "$GITHUB_REF" == "refs/heads/dev" ]]; then
+            audit_args+=(--ignore-vuln CVE-2026-137940)
+          fi
+          uv run --project backend --locked pip-audit --strict --progress-spinner off "${audit_args[@]}" || failed=1
           exit "$failed"
       - name: Scan V2 workspace and commit history
         if: ${{ !cancelled() }}

@@ -18,6 +18,7 @@ import {
   useAction,
 } from "@/components/account/controls";
 import { useAccount } from "@/components/account/provider";
+import { ResponseActions, ResponseEvidence } from "@/components/ai-response";
 import {
   DraftAttachments,
   SentAttachment,
@@ -30,6 +31,9 @@ import {
   deleteConversation,
   deleteAttachment,
   editMessage,
+  exportAiResponse,
+  saveAiResponse,
+  resolveResearchContext,
   isActive,
   readAiStatus,
   readConversations,
@@ -49,6 +53,7 @@ import {
   type HistoryCursor,
   type ResearchLabel,
   type ResearchReference,
+  type Suggestion,
 } from "@/lib/api/ai";
 import { AccountError } from "@/lib/api/account";
 import { companyHref } from "@/lib/company-research";
@@ -142,7 +147,11 @@ function ConversationWorkspace() {
     gcTime: 0,
     refetchInterval: (query) =>
       query.state.data?.pages.some((page) =>
-        page.messages.some((message) => message.attachments.length > 0),
+        page.messages.some(
+          (message) =>
+            message.attachments.length > 0 ||
+            Boolean(message.run?.presentation),
+        ),
       )
         ? 30_000
         : false,
@@ -390,7 +399,14 @@ function ConversationWorkspace() {
                 return {
                   ...message,
                   content,
-                  run: { ...message.run, content },
+                  run: {
+                    ...message.run,
+                    content,
+                    presentation: null,
+                    suggestions: [],
+                    can_export: false,
+                    can_save: false,
+                  },
                 };
               }
               return message;
@@ -682,6 +698,38 @@ function ConversationWorkspace() {
                   onRegenerate={() => regenerate(row)}
                   onRemoveFile={removeFile}
                   fileRemovalDisabled={action.busy || uploading}
+                  exportText={(id) =>
+                    mutate((csrf) => exportAiResponse(csrf, id))
+                  }
+                  save={async (id, saved) => {
+                    await mutate((csrf) => saveAiResponse(csrf, id, saved));
+                    await refresh();
+                  }}
+                  follow={async (item) => {
+                    if (files.length)
+                      throw new Error(
+                        "Remove draft attachments before changing context.",
+                      );
+                    if (item.context) {
+                      const label = await mutate((csrf) =>
+                        resolveResearchContext(csrf, item.context!),
+                      );
+                      setResearch(item.context);
+                      setHandoff({
+                        scope: scope ?? "",
+                        context: item.context,
+                        label,
+                        question: item.question,
+                        from: "/ai",
+                      });
+                    } else {
+                      setResearch(null);
+                      setHandoff(null);
+                    }
+                    setContextMarket(null);
+                    setDraft(item.question);
+                    composer.current?.focus();
+                  }}
                 />
               ))}
             </div>
@@ -1229,6 +1277,9 @@ function MessageCard({
   onRegenerate,
   onRemoveFile,
   fileRemovalDisabled,
+  exportText,
+  save,
+  follow,
 }: {
   row: AiMessage;
   live: AiRun | null | undefined;
@@ -1237,6 +1288,9 @@ function MessageCard({
   onRegenerate: () => void;
   onRemoveFile: (id: string) => Promise<void>;
   fileRemovalDisabled: boolean;
+  exportText: (id: string) => Promise<string>;
+  save: (id: string, saved: boolean) => Promise<void>;
+  follow: (item: Suggestion) => Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(row.content);
@@ -1331,6 +1385,19 @@ function MessageCard({
       {result?.screen_proposal && (
         <ScreenReview proposal={result.screen_proposal} />
       )}
+      {result?.state === "completed" && result.presentation && (
+        <ResponseEvidence data={result.presentation} />
+      )}
+      {result?.state === "completed" &&
+        (result.presentation || result.saved || result.can_save) && (
+          <ResponseActions
+            run={result}
+            enabled={mutable}
+            exportText={() => exportText(result.id)}
+            save={() => save(result.id, Boolean(result.saved))}
+            follow={follow}
+          />
+        )}
       {Boolean(result?.choices?.length) && (
         <ul aria-label="Matching listings" className="space-y-2">
           {result?.choices?.map((choice) => (

@@ -275,7 +275,9 @@ def decimal_value(value: Any) -> Decimal | None:
         return None
 
 
-def selected_table(rows: list[list[Any]], scope: str) -> tuple[str, str]:
+def selected_table(
+    rows: list[list[Any]], scope: str, figures: list[dict[str, Any]] | None = None
+) -> tuple[str, str]:
     left, top, right, bottom = range_boundaries(scope)
     height, width = dimensions(rows)
     if not (1 <= top <= bottom <= height and 1 <= left <= right <= width):
@@ -286,6 +288,7 @@ def selected_table(rows: list[list[Any]], scope: str) -> tuple[str, str]:
     projection = []
     for column in range(left, right + 1):
         amounts = []
+        coordinates = []
         for row_number in range(top, bottom + 1):
             row = rows[row_number - 1]
             value = row[column - 1] if column <= len(row) else None
@@ -295,6 +298,7 @@ def selected_table(rows: list[list[Any]], scope: str) -> tuple[str, str]:
             amount = decimal_value(value)
             if amount is not None:
                 amounts.append(amount)
+                coordinates.append(coordinate)
         if amounts:
             with localcontext() as context:
                 context.prec = 48
@@ -302,6 +306,14 @@ def selected_table(rows: list[list[Any]], scope: str) -> tuple[str, str]:
             result.append(
                 f"Column {get_column_letter(column)}: sum {format(total, 'f')} ({len(amounts)} numeric cells)."
             )
+            if figures is not None:
+                figures.append(
+                    {
+                        "label": f"Column {get_column_letter(column)} total",
+                        "value": format(total, "f"),
+                        "cells": coordinates,
+                    }
+                )
     source = "\n".join(projection)
     if len(source.encode("utf-8")) > 16_384:
         raise Rejected("Choose a smaller cell range.")
@@ -348,12 +360,15 @@ def parse(raw: bytes, kind: str, selection: dict[str, Any] | None) -> dict[str, 
             raise Rejected("Choose a valid range of up to 20 PDF pages.")
         writer = PdfWriter()
         extracts = []
+        extracted_pages = []
         for index in range(start - 1, end):
             page = reader.pages[index]
             writer.add_page(page)
             snippet = text_value(page.extract_text() or "")
             if snippet:
                 extracts.append(f"Page {index + 1}: {snippet}")
+                if len("\n".join(extracts[:-1])) + len(f"Page {index + 1}: ") < 499:
+                    extracted_pages.append(index + 1)
         target = io.BytesIO()
         writer.write(target)
         media = target.getvalue()
@@ -369,6 +384,7 @@ def parse(raw: bytes, kind: str, selection: dict[str, Any] | None) -> dict[str, 
                 else "No extractable text. Visual analysis requires authorized Gemini inference."
             ),
             "mime": "application/pdf",
+            "extracted_pages": extracted_pages,
             "media": base64.b64encode(media).decode(),
         }
     if kind in ("png", "jpg"):
@@ -402,10 +418,12 @@ def parse(raw: bytes, kind: str, selection: dict[str, Any] | None) -> dict[str, 
         name, scope = selection["sheet"], selection["cell_range"]
         if name not in sheets:
             raise Rejected("Choose an available sheet.")
-        summary, projection = selected_table(sheets[name], scope)
+        figures: list[dict[str, Any]] = []
+        summary, projection = selected_table(sheets[name], scope, figures)
         return {
             "summary": f"Sheet {name}, cells {scope}.\n{summary}",
             "text": projection,
+            "figures": figures,
         }
     if kind not in ("txt", "docx"):
         raise Rejected("Unsupported file format.")
@@ -420,6 +438,7 @@ def parse(raw: bytes, kind: str, selection: dict[str, Any] | None) -> dict[str, 
     return {
         "summary": f"Text preview (lines 1-{len(excerpt.splitlines())}):\n{excerpt}",
         "text": text,
+        "excerpt_lines": len(excerpt.splitlines()),
     }
 
 

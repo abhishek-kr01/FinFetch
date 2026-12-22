@@ -30,6 +30,7 @@ from finfetch.ai.attachment_contracts import (
     Selection,
 )
 from finfetch.ai.models import ACTIVE_STATES, Attachment, Conversation, Message, Run
+from finfetch.ai.presentation import Citation, Figure, Presentation
 from finfetch.identity.models import Account
 from finfetch.identity.service import IdentityError
 from finfetch.settings import Settings
@@ -335,9 +336,15 @@ def native_part(result: dict[str, Any]) -> types.Part:
     return types.Part.from_text(text=source)
 
 
-async def analyze(rows: list[Attachment], items: list[Selection]) -> str:
+async def analyze(
+    rows: list[Attachment],
+    items: list[Selection],
+    presentations: list[Presentation] | None = None,
+) -> str:
     summaries = []
     total_payload = 0
+    figures: list[Figure] = []
+    citations: list[Citation] = []
     for row, item in zip(rows, items, strict=True):
         result = await parse(row.content, cast(Format, row.format), item)
         part = native_part(result)
@@ -350,6 +357,48 @@ async def analyze(rows: list[Attachment], items: list[Selection]) -> str:
         if total_payload > MAX_FILES * MAX_FILE:
             raise unavailable()
         summaries.append(f"{row.filename}\n{result['summary']!s}")
+        if presentations is not None:
+            for index, value in enumerate(result.get("figures", [])):
+                refs = f"{row.id}:{index}"
+                cells = ", ".join(value["cells"])
+                if len(cells) > 800:
+                    raise IdentityError(
+                        422,
+                        "attachment_limit",
+                        "Select a smaller range for source details.",
+                    )
+                citations.append(
+                    Citation(
+                        id=refs,
+                        label=row.filename,
+                        details=f"Sheet {item.sheet} · Selected {item.cell_range} · Numeric cells {cells}",
+                    )
+                )
+                figures.append(
+                    Figure(
+                        label=value["label"],
+                        value=value["value"],
+                        unit="unverified",
+                        scope=f"Sheet {item.sheet} · {item.cell_range}",
+                        refs=[refs],
+                    )
+                )
+            if result.get("extracted_pages"):
+                citations.append(
+                    Citation(
+                        id=str(row.id),
+                        label=row.filename,
+                        details=f"Text excerpt from original PDF pages {', '.join(map(str, result['extracted_pages']))}; selected {item.page_from}-{item.page_to}.",
+                    )
+                )
+            elif row.format in ("txt", "docx"):
+                citations.append(
+                    Citation(
+                        id=str(row.id),
+                        label=row.filename,
+                        details=f"Bounded excerpt of extracted text, lines 1-{result['excerpt_lines']}.",
+                    )
+                )
     # Local analysis is deliberately deterministic. Never report visual facts
     # or pretend that a Gemini call took place.
     response = "Synthetic attachment preview · local processing\n\n" + "\n\n".join(
@@ -358,6 +407,19 @@ async def analyze(rows: list[Attachment], items: list[Selection]) -> str:
     if len(response.encode("utf-8")) > 4096:
         raise IdentityError(
             422, "attachment_limit", "Select a smaller range or fewer files."
+        )
+    if len(citations) > 60:
+        raise IdentityError(
+            422, "attachment_limit", "Select fewer cells for source details."
+        )
+    if presentations is not None and citations:
+        presentations.append(
+            Presentation(
+                kind="table" if figures else "sources",
+                title="Selected synthetic file evidence",
+                rows=figures,
+                citations=citations,
+            )
         )
     return response
 

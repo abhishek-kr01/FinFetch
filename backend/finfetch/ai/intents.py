@@ -7,6 +7,14 @@ from finfetch.ai.research_context import ResearchContext, SearchContext
 from finfetch.market.screen_contracts import Predicate, ScreenSpec
 
 
+def previous_year(prompt: str) -> bool:
+    return prompt.strip().casefold().rstrip("?") in (
+        "what about last year",
+        "show last year",
+        "what about the previous year",
+    )
+
+
 def screen_proposal(prompt: str) -> ScreenSpec | None:
     match = re.fullmatch(
         r"(?:show|find) (us|indian|india) (?:companies|stocks) with (?:net (?:profit )?margin) (?:of )?"

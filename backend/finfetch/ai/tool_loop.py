@@ -80,6 +80,12 @@ def proof(result: Result) -> str:
     ).hexdigest()
 
 
+def presentation_proof(result: Result) -> str | None:
+    if result.presentation is None:
+        return None
+    return sha256(result.presentation.model_dump_json().encode()).hexdigest()
+
+
 def declaration(name: str) -> types.FunctionDeclaration:
     # Each declaration exposes only the relevant context variants. The
     # server validates the full input again before invoking a service.

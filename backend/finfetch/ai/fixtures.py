@@ -1,5 +1,6 @@
 """Explicitly authorize only FinFetch-created local fixtures for AI processing."""
 
+import argparse
 import asyncio
 from collections.abc import Sequence
 
@@ -18,7 +19,7 @@ from finfetch.market.news_sources import fixture_source as headline
 from finfetch.settings import Settings
 
 
-async def grant(db: AsyncSession, settings: Settings) -> int:
+async def grant(db: AsyncSession, settings: Settings, *, export: bool = False) -> int:
     if not (
         settings.ai_fixtures
         and settings.auth_fixtures
@@ -67,10 +68,12 @@ async def grant(db: AsyncSession, settings: Settings) -> int:
             .values(
                 dataset_id=dataset.id,
                 version=dataset.rights_version,
-                operation=Operation.AI_PROCESS,
+                operation=Operation.EXPORT if export else Operation.AI_PROCESS,
                 decision="allowed",
-                evidence_ref="finfetch:synthetic:local-ai",
-                terms_version="m6b-local-only",
+                evidence_ref="finfetch:synthetic:local-export"
+                if export
+                else "finfetch:synthetic:local-ai",
+                terms_version="m6d-local-only" if export else "m6b-local-only",
                 reviewer="FinFetch fixture provisioning",
                 reviewed_at=at,
                 expires_at=storage.expires_at,
@@ -84,22 +87,27 @@ async def grant(db: AsyncSession, settings: Settings) -> int:
     return count
 
 
-async def main() -> None:
+async def main(*, export: bool = False) -> None:
     settings = Settings.load()
     database = Database(settings.database)
     try:
         if not await database.ready():
             raise ValueError("V2 database schema is unavailable.")
         async with database.sessions.begin() as db:
-            count = await grant(db, settings)
-        print(f"Added {count} local synthetic AI-processing grants.")
+            count = await grant(db, settings, export=export)
+        print(
+            f"Added {count} local synthetic {'export' if export else 'AI-processing'} grants."
+        )
     finally:
         await database.close()
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--export", action="store_true")
+    args = parser.parse_args()
     try:
-        asyncio.run(main())
+        asyncio.run(main(export=args.export))
     except Exception as failure:
         print("Synthetic AI provisioning unavailable:", type(failure).__name__)
         raise SystemExit(1) from None

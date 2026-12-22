@@ -1,7 +1,7 @@
 """Project authorized synthetic results from the existing research services."""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
@@ -10,6 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from finfetch import calculators
+from finfetch.ai.presentation import Citation, Figure, Presentation
 from finfetch.ai.research_context import (
     CalculatorContext,
     CompareContext,
@@ -57,6 +58,50 @@ class Result:
     sources: tuple[Source, ...] = ()
     status: str = "available"
     choices: tuple[ListingChoice, ...] = ()
+    presentation: Presentation | None = None
+    period_end: date | None = None
+
+
+def figure(
+    label: str,
+    value: Decimal,
+    unit: str,
+    scope: str,
+    sources: list[ObservationSource],
+    multiplier: int = 1,
+) -> Figure:
+    return Figure(
+        label=label,
+        value=exact(value, multiplier),
+        unit=unit,
+        scope=scope,
+        refs=list(dict.fromkeys(str(source.id) for source in sources)),
+    )
+
+
+def present(
+    title: str, rows: list[Figure], inputs: list[ObservationSource], kind: str = "table"
+) -> Presentation | None:
+    if not rows or len(rows) > 60:
+        return None
+    unique = {item.id: item for item in inputs}
+    if len(unique) > 60:
+        return None
+    return Presentation.model_validate(
+        {
+            "kind": kind,
+            "title": title,
+            "rows": rows,
+            "citations": [
+                Citation(
+                    id=str(item.id),
+                    label=item.source_ref,
+                    details=f"Synthetic observation · Published {item.published_at.isoformat()} · Retrieved {item.retrieved_at.isoformat()} · Revision {item.revision} · Dataset {item.dataset_id} · Rights version {item.rights_version}",
+                )
+                for item in unique.values()
+            ],
+        }
+    )
 
 
 def evidence(items: list[ObservationSource]) -> tuple[Source, ...]:
@@ -122,6 +167,27 @@ def hypotheticals(ctx: CalculatorContext) -> Result:
             details=[data.currency, f"Calculator formula {data.formula_version}"],
         ),
         (f"{name} · hypothetical estimate", *lines, data.assumptions),
+        presentation=Presentation(
+            kind="table",
+            title=name,
+            rows=[
+                Figure(
+                    label=item.label,
+                    value=exact(item.value),
+                    unit="%" if item.unit == "percent" else data.currency,
+                    scope="Hypothetical estimate",
+                    refs=["calculation"],
+                )
+                for item in [data.primary, *data.breakdown]
+            ],
+            citations=[
+                Citation(
+                    id="calculation",
+                    label=f"FinFetch calculator · {data.formula_version}",
+                    details=f"{data.assumptions} · Inputs: {ctx.inputs.model_dump_json()}",
+                )
+            ],
+        ),
     )
 
 
@@ -190,7 +256,11 @@ async def resolve(
             ):
                 raise ToolUnavailable
             statement, _ = await research.statement(
-                row.issuer_id, LAST_CLOSE[market], context.statement, context.cadence
+                row.issuer_id,
+                LAST_CLOSE[market],
+                context.statement,
+                context.cadence,
+                period_end=context.period_end,
             )
             version = (
                 statement.original
@@ -201,6 +271,13 @@ async def resolve(
                 context.period_end is not None
                 and version.period_end != context.period_end
             ):
+                if context.kind == "financials" and context.period_end is not None:
+                    return ContextLabel(
+                        label=identity(row),
+                        details=[
+                            f"Requested {context.cadence} period · {context.period_end} · Unavailable"
+                        ],
+                    )
                 raise ToolUnavailable
             details = [
                 f"{context.cadence.title()} · {version.period_end}",
@@ -257,6 +334,14 @@ async def metadata(
             for row in feed.items
         )
         label = feed.items[0].headline if ctx.id else "News metadata"
+        citations = [
+            Citation(
+                id=str(item.id),
+                label=item.headline[:200],
+                details=f"{item.publisher} · Published {item.published_at or item.published_date} · {item.source_status} · Synthetic metadata",
+            )
+            for item in feed.items
+        ]
     else:
         feed_disclosures = await disclosures.page(
             db,
@@ -295,7 +380,21 @@ async def metadata(
             if ctx.id
             else f"{ctx.kind.title()} metadata"
         )
-    return Result(ContextLabel(label=label), ("Synthetic metadata only.", *lines))
+        citations = [
+            Citation(
+                id=str(item.id),
+                label=item.title[:200],
+                details=f"{item.publisher} · {item.source_status} · Revalidated {item.revalidated_at.isoformat()} · Synthetic metadata",
+            )
+            for item in feed_disclosures.items
+        ]
+    return Result(
+        ContextLabel(label=label),
+        ("Synthetic metadata only.", *lines),
+        presentation=Presentation(
+            kind="sources", title="Source metadata", citations=citations
+        ),
+    )
 
 
 async def execute(
@@ -325,6 +424,7 @@ async def execute(
         if any(column.listing is None for column in data.columns):
             raise ToolUnavailable
         inputs: list[ObservationSource] = []
+        figures: list[Figure] = []
         lines = [
             "Synthetic annual comparison. Figures retain their reported currencies and periods."
         ]
@@ -353,7 +453,23 @@ async def execute(
                     f"{code.replace('_', ' ')}: {value} · {cell.period_end} · {cell.basis}"
                 )
                 inputs.extend(cell.sources)
-        return Result(label, tuple(lines), evidence(inputs))
+                if cell.sources:
+                    figures.append(
+                        figure(
+                            f"{column.listing.symbol} ({column.listing.exchange_mic}) · {code.replace('_', ' ')}",
+                            cell.value,
+                            "%" if cell.unit == "ratio" else cell.currency or "unknown",
+                            f"{cell.period_end} · {cell.basis}",
+                            cell.sources,
+                            100 if cell.unit == "ratio" else 1,
+                        )
+                    )
+        return Result(
+            label,
+            tuple(lines),
+            evidence(inputs),
+            presentation=present("Reported annual comparison", figures, inputs),
+        )
     if isinstance(ctx, WatchlistContext):
         member_rows = await watchlists.members(db, ctx.id)
         markets: tuple[MarketCode, ...] = (ctx.market,) if ctx.market else ("US", "IN")
@@ -466,6 +582,20 @@ async def execute(
                 "Current market price is unavailable.",
             ),
             evidence([quote.source]),
+            presentation=present(
+                "Historical synthetic close",
+                [
+                    figure(
+                        "Close",
+                        quote.price,
+                        quote.currency or "unknown",
+                        f"{identity(row)} · {quote.trading_date} · {quote.freshness}",
+                        [quote.source],
+                    )
+                ],
+                [quote.source],
+                "metric",
+            ),
         )
     if ctx.kind == "chart":
         assert ctx.start is not None and ctx.through is not None
@@ -490,6 +620,27 @@ async def execute(
                 ),
             ),
             evidence([item.source for item in sample]),
+            presentation=present(
+                "Synthetic historical daily closes",
+                [
+                    figure(
+                        item.trading_date.isoformat(),
+                        item.close,
+                        item.currency,
+                        f"{row.symbol} · {ctx.adjustment} · {candles.status}",
+                        [item.source],
+                    )
+                    for item in candles.bars
+                ],
+                [item.source for item in candles.bars],
+                "chart"
+                if candles.status == "complete"
+                and len(candles.bars) > 1
+                and len({item.currency for item in candles.bars}) == 1
+                else "table",
+            )
+            if len(candles.bars) <= 60
+            else None,
         )
     if ctx.kind == "metric":
         if ctx.metric == "net_margin":
@@ -518,16 +669,37 @@ async def execute(
                 f"Formula version {metric.formula_version}.",
             ),
             evidence(metric.inputs),
+            presentation=present(
+                ctx.metric.replace("_", " "),
+                [
+                    figure(
+                        ctx.metric.replace("_", " "),
+                        metric.value,
+                        "%",
+                        f"{scope} · Formula {metric.formula_version}",
+                        metric.inputs,
+                        100 if metric.unit == "ratio" else 1,
+                    )
+                ],
+                metric.inputs,
+                "metric",
+            )
+            if metric.inputs
+            else None,
         )
     statement, facts = await research.statement(
-        row.issuer_id, at, ctx.statement, ctx.cadence
+        row.issuer_id, at, ctx.statement, ctx.cadence, period_end=ctx.period_end
     )
     if ctx.revision == "original":
         original = statement.original
         if original is None:
             raise ToolUnavailable
         statement, facts = await research.statement(
-            row.issuer_id, original.filing.published_at, ctx.statement, ctx.cadence
+            row.issuer_id,
+            original.filing.published_at,
+            ctx.statement,
+            ctx.cadence,
+            period_end=ctx.period_end,
         )
         if (
             statement.latest is None
@@ -549,4 +721,19 @@ async def execute(
             f"Filing {version.filing.accession} · Published {version.filing.published_at.date()}.",
         ),
         evidence([fact.source for fact in facts.values()]),
+        presentation=present(
+            f"Synthetic {ctx.statement} statement",
+            [
+                figure(
+                    code.replace("_", " "),
+                    fact.value,
+                    fact.currency or fact.unit,
+                    f"{identity(row)} · {fact.period_end} · {fact.basis} · Filing {fact.accession}",
+                    [fact.source],
+                )
+                for code, fact in facts.items()
+            ],
+            [fact.source for fact in facts.values()],
+        ),
+        period_end=version.period_end,
     )
