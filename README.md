@@ -222,6 +222,17 @@ The signed-in `/library` workspace uses verified local accounts and the existing
 
 Chat-only file expiry remains 24 hours for unused drafts and seven days after last admitted use. Preview, download and listing do not extend that deadline. `python -m finfetch.ai.attachments` with the isolated local V2 configuration processes a bounded expiry-cleanup batch. Newly validated synthetic uploads preserve the original bytes once, with images sanitized for preview and analysis on demand. Legacy PNG/JPEG files contain sanitized stored bytes and are labeled for download. File processing uses local fixtures only; hosted storage, sensitive uploads and live inference remain gated. Active database deletion does not erase already downloaded copies or guarantee immediate physical erasure from PostgreSQL WAL or retained backups.
 
+### Local admin workspace
+
+On a disposable V2 loopback PostgreSQL database, apply the latest migration and set `FINFETCH_AUTH_FIXTURES=true` and `FINFETCH_ADMIN_FIXTURES=true`. Bind Next.js and FastAPI to loopback and keep the workspace local. From `backend/`, grant or remove admin access for a verified local account using its UUID from the isolated database.
+
+```text
+uv run --locked python -m finfetch.admin.provision grant ACCOUNT_UUID
+uv run --locked python -m finfetch.admin.provision revoke ACCOUNT_UUID
+```
+
+Sign in again after a role change, then open `/admin`. Local roles default to User. The workspace exposes sanitized operational views and audited session revocation or eligible dataset toggles. Source qualification and rights remain enforced. Feedback intake accepts a category from a verified local account and presents only the category and timestamp in Overview.
+
 ## Verification
 
 From `backend/`, run:
@@ -247,6 +258,8 @@ npm run test:e2e
 ```
 
 For the additional attachment and Library-file browser journeys, set `FINFETCH_ATTACHMENT_FIXTURES=true` in the isolated test environment and run `npx --no-install playwright test tests/e2e/attachments.spec.ts tests/e2e/library-files.spec.ts`. Run the default regression first with attachments disabled.
+
+For the isolated admin browser journey, set `FINFETCH_ADMIN_FIXTURES=true` and `FINFETCH_RESEARCH_FIXTURES=true` in the test environment. Run `uv run --project ../backend --locked python -m finfetch.market.worker seed` and `npx --no-install playwright test tests/e2e/admin.spec.ts` from `frontend/`. The default browser suite checks that administration is unavailable with the fixture flag off.
 
 Playwright starts the production frontend on 3100 and backend on 8100. Build with the test backend origin first because Next.js sets rewrites at build time. Install browser system libraries where needed. Run `npm --prefix frontend audit --audit-level=high`, `uv run --project backend --locked pip-audit --strict` and `python .github/scripts/scan_workspace.py` from the repository root for the dependency and redacted source checks. CI uses its own disposable PostgreSQL database and scans V2 commit history. See [PROJECT_STATUS.md](docs/PROJECT_STATUS.md) for verification results and release blockers.
 

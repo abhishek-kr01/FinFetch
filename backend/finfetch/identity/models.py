@@ -20,11 +20,13 @@ class Account(Base):
     __tablename__ = "accounts"
     __table_args__ = (
         CheckConstraint("theme IN ('system', 'light', 'dark')", name="theme"),
+        CheckConstraint("role IN ('USER', 'ADMIN')", name="role"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     email: Mapped[str] = mapped_column(String(254), unique=True)
     name: Mapped[str] = mapped_column(String(100))
+    role: Mapped[str] = mapped_column(String(5), server_default="USER")
     password_hash: Mapped[str | None] = mapped_column(String(255))
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deleting_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

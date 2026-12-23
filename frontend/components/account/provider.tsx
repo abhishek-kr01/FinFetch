@@ -47,6 +47,7 @@ const newsKey = ["account", "news"] as const;
 const alertsKey = ["account", "alerts"] as const;
 const aiKey = ["account", "ai"] as const;
 const libraryKey = ["account", "library"] as const;
+const adminKey = ["account", "admin"] as const;
 const changesSession = new Set([
   "/auth/login",
   "/auth/logout",
@@ -111,6 +112,10 @@ function AccountContextProvider({ children }: { children: ReactNode }) {
       queryKey: libraryKey,
       predicate: ({ queryKey }) => queryKey[2] !== scope,
     });
+    cache.removeQueries({
+      queryKey: adminKey,
+      predicate: ({ queryKey }) => queryKey[2] !== scope,
+    });
   }, [cache, scope]);
 
   useEffect(() => {
@@ -129,6 +134,7 @@ function AccountContextProvider({ children }: { children: ReactNode }) {
       cache.removeQueries({ queryKey: alertsKey });
       cache.removeQueries({ queryKey: aiKey });
       cache.removeQueries({ queryKey: libraryKey });
+      cache.removeQueries({ queryKey: adminKey });
       await cache.resetQueries({ queryKey: contextKey });
     });
     return () => {
@@ -159,6 +165,7 @@ function AccountContextProvider({ children }: { children: ReactNode }) {
         cache.removeQueries({ queryKey: alertsKey });
         cache.removeQueries({ queryKey: aiKey });
         cache.removeQueries({ queryKey: libraryKey });
+        cache.removeQueries({ queryKey: adminKey });
         if (
           path === "/auth/logout" ||
           path === "/auth/logout-all" ||

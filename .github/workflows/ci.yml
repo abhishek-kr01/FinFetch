@@ -85,6 +85,14 @@ jobs:
         env:
           FINFETCH_ATTACHMENT_FIXTURES: "true"
         run: npx --no-install playwright test tests/e2e/attachments.spec.ts tests/e2e/library-files.spec.ts
+      - name: Isolated admin browser verification
+        working-directory: frontend
+        env:
+          FINFETCH_ADMIN_FIXTURES: "true"
+          FINFETCH_RESEARCH_FIXTURES: "true"
+        run: |
+          uv run --project ../backend --locked python -m finfetch.market.worker seed
+          npx --no-install playwright test tests/e2e/admin.spec.ts
       - name: Check dependency advisories
         run: |
           failed=0

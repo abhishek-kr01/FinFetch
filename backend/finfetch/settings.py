@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     database_url: SecretStr
     log_level: Literal["INFO", "WARNING", "ERROR"] = "INFO"
     auth_fixtures: bool = False
+    admin_fixtures: bool = False
     research_fixtures: bool = False
     sec_fundamentals_pilot: bool = False
     news_pilot: bool = False

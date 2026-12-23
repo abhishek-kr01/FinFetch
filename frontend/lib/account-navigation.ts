@@ -12,6 +12,7 @@ const destinations = new Set([
   "/notifications",
   "/library",
   "/ai",
+  "/admin",
 ]);
 
 export const accountSteps = [

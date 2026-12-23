@@ -84,7 +84,7 @@ class RequestMetadata:
         status = 500
         started = False
 
-        # M6A accepts only small JSON messages. Cap the actual body before
+        # Cap small JSON requests before
         # Pydantic/JSON parsing, including requests sent without Content-Length.
         path = scope["path"]
         bounded = scope["method"] in ("POST", "PATCH") and (
@@ -92,6 +92,8 @@ class RequestMetadata:
             or path.startswith("/api/v1/conversations/")
             or path.startswith("/api/v1/ai/runs/")
             or path == "/api/v1/ai/context"
+            or path.startswith("/api/v1/admin/")
+            or path == "/api/v1/feedback"
         )
         body_bytes = 0
 
@@ -101,7 +103,7 @@ class RequestMetadata:
             if message["type"] == "http.request":
                 body_bytes += len(message.get("body", b""))
                 if body_bytes > 32_768:
-                    raise HTTPException(413, "Conversation request is too large.")
+                    raise HTTPException(413, "Request body is too large.")
             return message
 
         async def send_with_metadata(message: Message) -> None:

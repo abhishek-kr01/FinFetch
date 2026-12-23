@@ -90,6 +90,7 @@ async def require_catalog_right(
     capability: str = "instruments",
     feed_scope: str = "synthetic",
     lock: bool = False,
+    candidate_enablement: bool = False,
 ) -> Right:
     if feed_scope == "synthetic":
         enabled = local_catalog_enabled(settings) and operation in (
@@ -155,7 +156,7 @@ async def require_catalog_right(
             Dataset.capability == capability,
             Dataset.feed_scope == feed_scope,
             or_(literal(scope.exchange_mic is None), known_exchange),
-            Dataset.enabled.is_(True),
+            or_(Dataset.enabled.is_(True), literal(candidate_enablement)),
             Provider.enabled.is_(True),
             or_(
                 Dataset.exchange_mic.is_(None),
