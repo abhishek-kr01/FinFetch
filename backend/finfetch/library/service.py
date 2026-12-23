@@ -1,16 +1,27 @@
 """Owned research references projected through current domain permissions."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID
 
 from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from finfetch.ai import attachments
 from finfetch.ai import service as ai
-from finfetch.ai.models import Conversation, Run
+from finfetch.ai.attachment_contracts import FileView
+from finfetch.ai.models import Attachment, Conversation, Run
+from finfetch.identity.security import now
 from finfetch.identity.service import IdentityError
-from finfetch.library.contracts import Category, Item, Kind, NoteInput, Page, Sort
+from finfetch.library.contracts import (
+    Category,
+    FileFilter,
+    Item,
+    Kind,
+    NoteInput,
+    Page,
+    Sort,
+)
 from finfetch.library.models import ReportBookmark, ResearchNote
 from finfetch.market import disclosures, news
 from finfetch.market.comparison_contracts import ComparisonSpec
@@ -34,6 +45,7 @@ KINDS: tuple[Kind, ...] = (
     "note",
     "response",
     "chat",
+    "file",
 )
 
 
@@ -61,6 +73,20 @@ def note_view(row: ResearchNote) -> Item:
         saved_at=row.created_at,
         updated_at=row.updated_at,
         content=row.content,
+    )
+
+
+def file_item(file: FileView) -> Item:
+    return Item(
+        kind="file",
+        id=file.id,
+        title=file.label or file.filename or "Unavailable file",
+        saved_at=file.saved_at or file.created_at,
+        updated_at=file.updated_at or file.created_at,
+        available=file.state == "ready",
+        mode="synthetic",
+        metadata=[file.filename or "", file.format or "", file.scope or ""],
+        file=file,
     )
 
 
@@ -357,8 +383,11 @@ async def collection(
     sort: Sort,
     cursor: str | None,
     limit: int,
+    file_scope: FileFilter = "all",
 ) -> Page:
     items = await collect(db, settings, owner, at)
+    files = await attachments.collection(db, settings, owner, at)
+    items.extend(file_item(file) for file in files.items)
     query = q.strip().casefold()
     if query:
         items = [
@@ -370,14 +399,41 @@ async def collection(
             ).casefold()
         ]
     counts = {kind: sum(item.kind == kind for item in items) for kind in KINDS}
+    file_counts: dict[FileFilter, int] = {
+        "library": sum(
+            item.file is not None and item.file.scope == "library" for item in items
+        ),
+        "chat": sum(
+            item.file is not None and item.file.scope == "chat" for item in items
+        ),
+        "all": counts["file"],
+    }
+    all_count = len(items) - file_counts["chat"]
     selected = [item for item in items if category == "all" or item.kind == category]
+    if category == "all":
+        selected = [
+            item
+            for item in selected
+            if item.file is None or item.file.scope == "library"
+        ]
+    elif category == "file" and file_scope != "all":
+        selected = [
+            item for item in selected if item.file and item.file.scope == file_scope
+        ]
     total = len(selected)
     selected.sort(key=lambda item: (item.kind, item.id))
     if sort == "title":
         selected.sort(key=lambda item: item.title.casefold())
+    elif sort == "size":
+        selected.sort(
+            key=lambda item: item.file.size_bytes or 0 if item.file else 0, reverse=True
+        )
     else:
         selected.sort(
-            key=lambda item: item.updated_at if sort == "updated" else item.saved_at,
+            key=lambda item: (
+                (item.updated_at if sort == "updated" else item.saved_at)
+                or datetime.min.replace(tzinfo=UTC)
+            ),
             reverse=True,
         )
     if cursor:
@@ -399,7 +455,16 @@ async def collection(
         for item in selected[:limit]
     ]
     next_cursor = f"{rows[-1].kind}:{rows[-1].id}" if len(selected) > limit else None
-    return Page(items=rows, counts=counts, total=total, next_cursor=next_cursor)
+    return Page(
+        items=rows,
+        counts=counts,
+        total=total,
+        all_count=all_count,
+        file_counts=file_counts,
+        storage=files.usage,
+        files_enabled=files.enabled,
+        next_cursor=next_cursor,
+    )
 
 
 async def read(
@@ -410,6 +475,17 @@ async def read(
     id_: UUID,
     at: datetime,
 ) -> Item:
+    if kind == "file":
+        row = await attachments.owned(db, owner, id_)
+        if row is None:
+            raise missing()
+        return file_item(
+            attachments.view(
+                row,
+                available=attachments.enabled(settings)
+                and attachments.current(row, at),
+            )
+        )
     item = next(
         (
             item
@@ -433,6 +509,7 @@ async def owned_record(
     | Run
     | NewsBookmark
     | ReportBookmark
+    | Attachment
 ):
     row: (
         SavedScreenRecord
@@ -442,6 +519,7 @@ async def owned_record(
         | Run
         | NewsBookmark
         | ReportBookmark
+        | Attachment
         | None
     )
     if kind == "screener":
@@ -458,6 +536,8 @@ async def owned_record(
             row = None
     elif kind == "news":
         row = await db.get(NewsBookmark, (owner, id_))
+    elif kind == "file":
+        row = await attachments.owned(db, owner, id_)
     else:
         row = await db.get(ReportBookmark, (owner, id_))
     if row is None or row.owner_id != owner:
@@ -505,6 +585,8 @@ async def rename(
         row.title, row.updated_at = title, at
     elif isinstance(row, Run):
         row.saved_title, row.saved_updated_at = title, at
+    elif isinstance(row, Attachment):
+        row.label, row.updated_at = title, at
     else:
         raise IdentityError(
             422, "rename_unavailable", "Publisher titles cannot be renamed."
@@ -515,6 +597,8 @@ async def remove(db: AsyncSession, owner: UUID, kind: Kind, id_: UUID) -> None:
     row = await owned_record(db, owner, kind, id_)
     if isinstance(row, Run):
         row.saved_at = row.saved_title = row.saved_updated_at = None
+    elif isinstance(row, Attachment):
+        await attachments.remove(db, row, now())
     else:
         await db.delete(row)
 

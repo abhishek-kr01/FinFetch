@@ -8,6 +8,7 @@ from finfetch.identity.service import config
 from finfetch.library import service
 from finfetch.library.contracts import (
     Category,
+    FileFilter,
     Item,
     Kind,
     NoteInput,
@@ -29,6 +30,7 @@ async def collection(
     category: Category = "all",
     q: Annotated[str, Query(max_length=100)] = "",
     sort: Sort = "updated",
+    file_scope: FileFilter = "all",
     cursor: Annotated[str | None, Query(max_length=60)] = None,
     limit: Annotated[int, Query(ge=1, le=25)] = 15,
 ) -> Page:
@@ -43,6 +45,7 @@ async def collection(
         sort,
         cursor,
         limit,
+        file_scope,
     )
 
 

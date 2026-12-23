@@ -218,7 +218,9 @@ uv run --locked python -m finfetch.ai.fixtures --export
 
 This respects existing current rights versions, denials, revocations and expiration. Other providers remain gated. Copy and text download use the server-authorized response projection; saving stores an owned marker on the existing response, subject to its current evidence and retention. Private file processing and live Gemini inference remain disabled.
 
-The signed-in `/library` workspace uses verified local accounts and the existing synthetic research and AI gates. It lists saved screens, comparisons, news and report bookmarks, notes, saved responses and conversations. Notes and references are private to the owner. Reopening research rechecks source rights and preserves the saved query specification; an unavailable reference can be removed. Reusable document storage and file lifecycle management follow in M7B.
+The signed-in `/library` workspace uses verified local accounts and the existing synthetic research and AI gates. It lists saved screens, comparisons, news and report bookmarks, notes, saved responses, conversations and explicitly saved files. Notes and references are private to the owner. Reopening research rechecks source rights and preserves the saved query specification; an unavailable reference can be removed. The Files category manages Library and chat-only files, previews validated synthetic inputs, downloads their stored bytes and shows account usage (100 MiB and 100 files). Save to Library explicitly promotes the existing file. It remains until deletion or account purge and can be selected in other owned conversations. Removing a Library file from a draft only detaches it. Deleting a file invalidates its references and affected saved AI responses across chats.
+
+Chat-only file expiry remains 24 hours for unused drafts and seven days after last admitted use. Preview, download and listing do not extend that deadline. `python -m finfetch.ai.attachments` with the isolated local V2 configuration processes a bounded expiry-cleanup batch. Newly validated synthetic uploads preserve the original bytes once, with images sanitized for preview and analysis on demand. Legacy PNG/JPEG files contain sanitized stored bytes and are labeled for download. File processing uses local fixtures only; hosted storage, sensitive uploads and live inference remain gated. Active database deletion does not erase already downloaded copies or guarantee immediate physical erasure from PostgreSQL WAL or retained backups.
 
 ## Verification
 
@@ -244,7 +246,7 @@ npx --no-install playwright install chromium
 npm run test:e2e
 ```
 
-For the additional attachment browser journey, set `FINFETCH_ATTACHMENT_FIXTURES=true` in the isolated test environment and run `npx --no-install playwright test tests/e2e/attachments.spec.ts`. Run the default regression first with attachments disabled.
+For the additional attachment and Library-file browser journeys, set `FINFETCH_ATTACHMENT_FIXTURES=true` in the isolated test environment and run `npx --no-install playwright test tests/e2e/attachments.spec.ts tests/e2e/library-files.spec.ts`. Run the default regression first with attachments disabled.
 
 Playwright starts the production frontend on 3100 and backend on 8100. Build with the test backend origin first because Next.js sets rewrites at build time. Install browser system libraries where needed. Run `npm --prefix frontend audit --audit-level=high`, `uv run --project backend --locked pip-audit --strict` and `python .github/scripts/scan_workspace.py` from the repository root for the dependency and redacted source checks. CI uses its own disposable PostgreSQL database and scans V2 commit history. See [PROJECT_STATUS.md](docs/PROJECT_STATUS.md) for verification results and release blockers.
 

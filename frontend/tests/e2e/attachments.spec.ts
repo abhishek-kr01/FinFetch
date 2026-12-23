@@ -89,6 +89,16 @@ test("synthetic attachments validate scope, wait for Send and revoke evidence on
   await expect(
     page.getByRole("article", { name: "Your message" }),
   ).toContainText("B2:B3");
+  await page
+    .getByRole("button", { name: "Save to Library sample revenue.csv" })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Save to Library?" })
+    .getByRole("button", { name: "Save to Library", exact: true })
+    .click();
+  await expect(
+    page.getByRole("article", { name: "Your message" }),
+  ).toContainText("Saved to Library");
   await page.getByRole("button", { name: "Delete sample revenue.csv" }).click();
   await page
     .getByRole("dialog", { name: "Delete file?" })

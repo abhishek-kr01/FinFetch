@@ -18,6 +18,8 @@ import {
 } from "@/components/account/controls";
 import { useAccount } from "@/components/account/provider";
 import { PageState } from "@/components/page-state";
+import { FileRow, FileUpload } from "@/components/library-files";
+import { sizeLabel } from "@/components/ai-attachments";
 import { ConfirmForm } from "@/components/watchlist-actions";
 import { AccountError } from "@/lib/api/account";
 import { comparisonHref } from "@/lib/comparison";
@@ -33,6 +35,7 @@ import {
   type LibraryItem,
   type LibraryKind,
   type Sort,
+  type FileFilter,
 } from "@/lib/api/library";
 
 const labels: Record<LibraryKind, string> = {
@@ -43,6 +46,7 @@ const labels: Record<LibraryKind, string> = {
   note: "Notes",
   response: "AI responses",
   chat: "Chats",
+  file: "Files",
 };
 const singular: Record<LibraryKind, string> = {
   screener: "Screener",
@@ -52,6 +56,7 @@ const singular: Record<LibraryKind, string> = {
   note: "Note",
   response: "AI response",
   chat: "Chat",
+  file: "File",
 };
 const icons: Record<LibraryKind, string> = {
   screener: "M4 6h16M4 12h16M4 18h16M8 4v4M16 10v4M10 16v4",
@@ -61,6 +66,7 @@ const icons: Record<LibraryKind, string> = {
   note: "M5 3h14v18H5zM8 8h8M8 12h8M8 16h5",
   response: "m12 3 2.5 6.5 6.5 2.5-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z",
   chat: "M4 4h16v12H9l-5 4zM8 9h8M8 12h5",
+  file: "M6 3h8l4 4v14H6zM14 3v5h4",
 };
 const fmt = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium" });
 
@@ -90,11 +96,12 @@ function Workspace() {
   const [draft, setDraft] = useState("");
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<Sort>("updated");
+  const [fileScope, setFileScope] = useState<FileFilter>("all");
   const [feedback, setFeedback] = useState("");
   const list = useInfiniteQuery({
-    queryKey: [...key, category, q, sort],
+    queryKey: [...key, category, q, sort, fileScope],
     queryFn: ({ pageParam, signal }) =>
-      readLibrary(category, q, sort, pageParam, signal),
+      readLibrary(category, q, sort, pageParam, signal, fileScope),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next_cursor,
     enabled: Boolean(scope && account.data?.fixtures),
@@ -113,6 +120,7 @@ function Workspace() {
       throw new AccountError("Sign in to continue.", "sign_in_required");
     try {
       await work(account.data.csrf);
+      await cache.invalidateQueries({ queryKey: ["account", "ai", scope] });
       await cache.invalidateQueries({ queryKey: key });
       setFeedback(message);
     } catch (error) {
@@ -137,19 +145,59 @@ function Workspace() {
     <div className="max-w-5xl min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="secondary-text text-sm max-w-xl">
-          Your saved research, notes and conversations.
+          {category === "file"
+            ? "Manage reusable files and chat attachments."
+            : "Your saved research, notes and conversations."}
         </p>
-        <Dialog title="New research note" trigger="New note" primary>
-          {(close) => (
-            <NoteForm
-              close={close}
-              submit={(title, content) =>
-                change((csrf) => saveNote(csrf, title, content), "Note saved.")
-              }
-            />
-          )}
-        </Dialog>
+        {category === "file" ? (
+          <FileUpload enabled={Boolean(first?.files_enabled)} change={change} />
+        ) : (
+          <Dialog title="New research note" trigger="New note" primary>
+            {(close) => (
+              <NoteForm
+                close={close}
+                submit={(title, content) =>
+                  change(
+                    (csrf) => saveNote(csrf, title, content),
+                    "Note saved.",
+                  )
+                }
+              />
+            )}
+          </Dialog>
+        )}
       </div>
+      {category === "file" && first && (
+        <section
+          aria-label="Storage usage"
+          className="panel p-3 sm:p-4 space-y-2"
+        >
+          <div className="flex flex-wrap justify-between gap-2 text-sm">
+            <span>
+              {sizeLabel(first.storage.used_bytes)} of{" "}
+              {sizeLabel(first.storage.account_bytes)} used
+            </span>
+            <span>
+              {first.storage.used_files} of {first.storage.account_files} files
+            </span>
+          </div>
+          <progress
+            className="w-full h-2 accent-[var(--brand)]"
+            aria-label="Account storage used"
+            value={first.storage.used_bytes}
+            max={first.storage.account_bytes}
+          />
+          <p className="secondary-text text-xs">
+            3 MiB per file · Synthetic examples only
+          </p>
+          {!first.files_enabled && (
+            <p className="secondary-text text-sm">
+              File upload, preview and AI processing are unavailable. Existing
+              files can be managed or deleted.
+            </p>
+          )}
+        </section>
+      )}
       <form
         className="flex flex-wrap gap-2 items-end"
         onSubmit={(event) => {
@@ -159,7 +207,7 @@ function Workspace() {
       >
         <div className="flex-1 min-w-[12rem] space-y-1">
           <label className="block text-sm font-medium" htmlFor="library-search">
-            Search saved research
+            {category === "file" ? "Search files" : "Search saved research"}
           </label>
           <div className="flex gap-2">
             <input
@@ -167,7 +215,9 @@ function Workspace() {
               type="search"
               className="field"
               maxLength={100}
-              placeholder="Search saved research"
+              placeholder={
+                category === "file" ? "Search files" : "Search saved research"
+              }
               value={draft}
               onChange={(event) => {
                 setDraft(event.target.value);
@@ -186,13 +236,19 @@ function Workspace() {
             value={sort}
             onChange={(event) => {
               const value = event.target.value;
-              if (value === "updated" || value === "saved" || value === "title")
+              if (
+                value === "updated" ||
+                value === "saved" ||
+                value === "title" ||
+                value === "size"
+              )
                 setSort(value);
             }}
           >
             <option value="updated">Recently updated</option>
             <option value="saved">Newest saved</option>
             <option value="title">Title A–Z</option>
+            {category === "file" && <option value="size">Largest size</option>}
           </select>
         </label>
       </form>
@@ -208,14 +264,47 @@ function Workspace() {
             aria-pressed={category === kind}
             data-variant={category === kind ? "primary" : undefined}
             className="control shrink-0"
-            onClick={() => setCategory(kind)}
+            onClick={(event) => {
+              setCategory(kind);
+              if (kind !== "file" && sort === "size") setSort("updated");
+              event.currentTarget.scrollIntoView({
+                block: "nearest",
+                inline: "nearest",
+              });
+            }}
           >
             {kind === "all" ? "All" : labels[kind]}
             {first &&
-              ` (${kind === "all" ? Object.values(first.counts).reduce((a, b) => a + b, 0) : first.counts[kind]})`}
+              ` (${kind === "all" ? first.all_count : first.counts[kind]})`}
           </button>
         ))}
       </div>
+      {category === "file" && (
+        <div
+          role="group"
+          aria-label="File scope"
+          className="flex flex-wrap gap-2"
+        >
+          {(
+            [
+              ["all", "All files"],
+              ["library", "Saved to Library"],
+              ["chat", "Chat-only files"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              className="control"
+              aria-pressed={fileScope === value}
+              data-variant={fileScope === value ? "primary" : undefined}
+              onClick={() => setFileScope(value)}
+            >
+              {label}
+              {first && ` (${first.file_counts[value]})`}
+            </button>
+          ))}
+        </div>
+      )}
       <Feedback>{feedback}</Feedback>
       {list.isPending ? (
         <div
@@ -270,7 +359,11 @@ function Workspace() {
           >
             {rows.map((row) => (
               <li key={`${row.kind}:${row.id}`}>
-                <LibraryRow row={row} change={change} />
+                {row.file ? (
+                  <FileRow file={row.file} change={change} />
+                ) : (
+                  <LibraryRow row={row} change={change} />
+                )}
               </li>
             ))}
           </ul>
@@ -289,6 +382,12 @@ function Workspace() {
             )}
           </div>
         </>
+      )}
+      {category === "file" && (
+        <p className="secondary-text text-xs">
+          Unused drafts expire after 24 hours · Chat-only files expire seven
+          days after last use · Saved Library files remain until deletion.
+        </p>
       )}
     </div>
   );
@@ -374,7 +473,7 @@ function LibraryRow({ row, change }: { row: LibraryItem; change: Change }) {
             ...row.markets,
             ...(row.mode === "synthetic" ? ["Synthetic example"] : []),
             ...row.metadata,
-            `${update ? "Updated" : "Saved"} ${fmt.format(new Date(update ? row.updated_at : row.saved_at))}`,
+            `${update ? "Updated" : "Saved"} ${fmt.format(new Date((update ? row.updated_at : row.saved_at)!))}`,
           ].join(" · ")}
         </p>
         {!row.available && (

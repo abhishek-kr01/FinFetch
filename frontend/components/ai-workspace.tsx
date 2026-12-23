@@ -21,6 +21,7 @@ import { useAccount } from "@/components/account/provider";
 import { ResponseActions, ResponseEvidence } from "@/components/ai-response";
 import {
   DraftAttachments,
+  LibraryFilePicker,
   SentAttachment,
   defaultSelection,
   type DraftFile,
@@ -36,6 +37,7 @@ import {
   resolveResearchContext,
   isActive,
   readAiStatus,
+  readAttachment,
   readConversations,
   readHistory,
   regenerateMessage,
@@ -44,6 +46,7 @@ import {
   streamRun,
   uploadAttachment,
   type AiContext,
+  type Attachment,
   type AiHistory,
   type AiMessage,
   type AiRun,
@@ -57,7 +60,12 @@ import {
 } from "@/lib/api/ai";
 import { AccountError } from "@/lib/api/account";
 import { companyHref } from "@/lib/company-research";
-import { clearAiHandoff, readAiHandoff } from "@/lib/ai-handoff";
+import {
+  clearAiFileHandoff,
+  clearAiHandoff,
+  readAiFileHandoff,
+  readAiHandoff,
+} from "@/lib/ai-handoff";
 import {
   screenSpec,
   screenerHref,
@@ -110,7 +118,7 @@ function ConversationWorkspace({
   const statusKey = [...key, "status"] as const;
   const historyKey = [...key, "history"] as const;
   const [selection, setSelected] = useState<string | null>(
-    initialConversation ?? null,
+    initialConversation ?? (readAiFileHandoff(scope) ? "" : null),
   );
   const [savedHead, setSavedHead] = useState<string | null>(
     initialResponse ?? null,
@@ -130,6 +138,9 @@ function ConversationWorkspace({
   const [reconnect, setReconnect] = useState(0);
   const [announcement, setAnnouncement] = useState("");
   const [files, setFiles] = useState<DraftFile[]>([]);
+  const [pendingFile, setPendingFile] = useState(() =>
+    readAiFileHandoff(scope),
+  );
   const [uploading, setUploading] = useState(false);
   const filePicker = useRef<HTMLInputElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -208,6 +219,9 @@ function ConversationWorkspace({
   useEffect(() => {
     if (handoff) clearAiHandoff();
   }, [handoff]);
+  useEffect(() => {
+    if (pendingFile) clearAiFileHandoff();
+  }, [pendingFile]);
 
   useEffect(() => {
     if (!activeId || !scope) return;
@@ -273,6 +287,7 @@ function ConversationWorkspace({
 
   async function refresh() {
     await cache.invalidateQueries({ queryKey: key });
+    await cache.invalidateQueries({ queryKey: ["account", "library", scope] });
   }
 
   function newChat() {
@@ -283,6 +298,7 @@ function ConversationWorkspace({
     setResearch(null);
     setHandoff(null);
     setFiles([]);
+    setPendingFile(null);
     setAnnouncement("New conversation.");
     action.setError("");
     composer.current?.focus();
@@ -296,6 +312,7 @@ function ConversationWorkspace({
     setResearch(null);
     setHandoff(null);
     setFiles([]);
+    setPendingFile(null);
     action.setError("");
   }
 
@@ -374,8 +391,57 @@ function ConversationWorkspace({
     }
   }
 
-  async function removeFile(id: string) {
-    await mutate((csrf) => deleteAttachment(csrf, id));
+  async function attachLibrary(chosen: Attachment[]) {
+    if (!filesEnabled || !limits || busy || !chosen.length) return;
+    await action.run(async () => {
+      const rechecked = await Promise.all(
+        chosen.map((file) => readAttachment(file.id)),
+      );
+      const existing = new Set(files.map((row) => row.file?.id));
+      const added = rechecked.filter((file) => !existing.has(file.id));
+      const bytes = [...files.map((row) => row.file), ...added].reduce(
+        (sum, file) => sum + (file?.size_bytes ?? 0),
+        0,
+      );
+      if (
+        added.some(
+          (file) => file.scope !== "library" || file.state !== "ready",
+        ) ||
+        files.length + added.length > limits.max_files ||
+        bytes > limits.max_total_bytes
+      )
+        throw new Error(
+          "Choose eligible Library files within the message limits.",
+        );
+      setFiles((prior) => [
+        ...prior,
+        ...added.map((file) => ({
+          key: file.id,
+          name: file.label || file.filename || "Library file",
+          file,
+          selection: defaultSelection(file, limits),
+        })),
+      ]);
+      setPendingFile(null);
+      composer.current?.focus();
+    });
+  }
+
+  async function removeFile(id: string, draftOnly = false) {
+    try {
+      await mutate((csrf) => deleteAttachment(csrf, id, draftOnly));
+    } catch (error) {
+      if (
+        draftOnly &&
+        error instanceof AccountError &&
+        error.code === "file_saved"
+      ) {
+        setFiles((prior) => prior.filter((item) => item.file?.id !== id));
+        await refresh();
+        return;
+      }
+      throw error;
+    }
     setFiles((prior) => prior.filter((item) => item.file?.id !== id));
     // Clear stale file-backed evidence from all conversation pages immediately.
     // Reload the authoritative redacted history after the mutation.
@@ -441,8 +507,8 @@ function ConversationWorkspace({
   }
 
   function removeDraft(item: DraftFile) {
-    if (item.file) {
-      void action.run(() => removeFile(item.file!.id));
+    if (item.file && item.file.scope !== "library") {
+      void action.run(() => removeFile(item.file!.id, true));
     } else {
       setFiles((prior) => prior.filter((row) => row.key !== item.key));
     }
@@ -721,6 +787,7 @@ function ConversationWorkspace({
                   onRegenerate={() => regenerate(row)}
                   onRemoveFile={removeFile}
                   fileRemovalDisabled={action.busy || uploading}
+                  refreshFiles={refresh}
                   exportText={(id) =>
                     mutate((csrf) => exportAiResponse(csrf, id))
                   }
@@ -904,6 +971,31 @@ function ConversationWorkspace({
               </label>
               {filesEnabled && limits && (
                 <>
+                  {pendingFile && (
+                    <div className="panel p-3 space-y-2">
+                      <p className="wrap-anywhere text-sm">
+                        Attach {pendingFile.label || pendingFile.filename} from
+                        Library?
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          className="control"
+                          disabled={busy}
+                          onClick={() => void attachLibrary([pendingFile])}
+                        >
+                          Attach selected file
+                        </button>
+                        <button
+                          type="button"
+                          className="control"
+                          onClick={() => setPendingFile(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   <DraftAttachments
                     files={files}
                     limits={limits}
@@ -995,6 +1087,22 @@ function ConversationWorkspace({
                       {filesEnabled ? "Attach" : "Attach (off)"}
                     </span>
                   </button>
+                  {filesEnabled && limits && (
+                    <Dialog
+                      title="Choose from Library"
+                      trigger="Choose from Library"
+                      disabled={busy || files.length >= limits.max_files}
+                    >
+                      {(close) => (
+                        <LibraryFilePicker
+                          files={files}
+                          limits={limits}
+                          close={close}
+                          attach={(chosen) => void attachLibrary(chosen)}
+                        />
+                      )}
+                    </Dialog>
+                  )}
                   <button
                     className="control min-w-11"
                     type="button"
@@ -1326,6 +1434,7 @@ function MessageCard({
   onRegenerate,
   onRemoveFile,
   fileRemovalDisabled,
+  refreshFiles,
   exportText,
   save,
   follow,
@@ -1338,6 +1447,7 @@ function MessageCard({
   onRegenerate: () => void;
   onRemoveFile: (id: string) => Promise<void>;
   fileRemovalDisabled: boolean;
+  refreshFiles: () => Promise<void>;
   exportText: (id: string) => Promise<string>;
   save: (id: string, saved: boolean) => Promise<void>;
   follow: (item: Suggestion) => Promise<void>;
@@ -1378,6 +1488,7 @@ function MessageCard({
           file={file}
           remove={onRemoveFile}
           busy={fileRemovalDisabled}
+          refresh={refreshFiles}
         />
       ))}
       {editing ? (

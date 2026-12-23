@@ -1,6 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useAccount } from "@/components/account/provider";
+import { readFiles, promoteAttachment } from "@/lib/api/ai";
 import {
   Dialog,
   Field,
@@ -55,7 +58,7 @@ export function scopeLabel(selection?: FileSelection | null) {
   return "Entire file";
 }
 
-function sizeLabel(bytes: number | null) {
+export function sizeLabel(bytes: number | null) {
   if (bytes === null) return "";
   if (bytes < 1024) return `${bytes} B`;
   return bytes < 1024 * 1024
@@ -63,7 +66,7 @@ function sizeLabel(bytes: number | null) {
     : `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
-function ScopeEditor({
+export function ScopeEditor({
   file,
   selection,
   limits,
@@ -292,10 +295,12 @@ export function SentAttachment({
   file,
   remove,
   busy,
+  refresh,
 }: {
   file: Attachment;
   remove: (id: string) => Promise<void>;
   busy: boolean;
+  refresh: () => Promise<void>;
 }) {
   const action = useAction();
   if (file.state === "unavailable")
@@ -307,11 +312,17 @@ export function SentAttachment({
   return (
     <div className="rounded-lg border shell-divider p-2 flex flex-wrap items-center gap-2">
       <div className="flex-1 min-w-0 basis-36">
-        <p className="text-sm font-medium wrap-anywhere">{file.filename}</p>
+        <p className="text-sm font-medium wrap-anywhere">
+          {file.label || file.filename}
+        </p>
         <p className="secondary-text text-xs wrap-anywhere">
-          {scopeLabel(file.selection)} · {sizeLabel(file.size_bytes)}
+          {scopeLabel(file.selection)} · {sizeLabel(file.size_bytes)} ·{" "}
+          {file.scope === "library" ? "Saved to Library" : "Chat-only"}
         </p>
       </div>
+      {file.scope === "chat" && (
+        <PromoteFile file={file} disabled={busy} done={refresh} />
+      )}
       <Dialog
         title="Delete file?"
         trigger="Delete file"
@@ -347,6 +358,195 @@ export function SentAttachment({
           </>
         )}
       </Dialog>
+    </div>
+  );
+}
+
+export function PromoteFile({
+  file,
+  disabled,
+  done,
+}: {
+  file: Attachment;
+  disabled?: boolean;
+  done: () => Promise<void>;
+}) {
+  const account = useAccount(true);
+  return (
+    <Dialog
+      title="Save to Library?"
+      trigger="Save to Library"
+      disabled={disabled}
+      triggerLabel={`Save to Library ${file.filename}`}
+    >
+      {(close) => (
+        <PromoteForm
+          file={file}
+          close={close}
+          save={async () => {
+            if (!account.data?.csrf) throw new Error("Sign in to continue.");
+            await promoteAttachment(account.data.csrf, file.id);
+            await done();
+          }}
+        />
+      )}
+    </Dialog>
+  );
+}
+
+function PromoteForm({
+  file,
+  close,
+  save,
+}: {
+  file: Attachment;
+  close: () => void;
+  save: () => Promise<void>;
+}) {
+  const action = useAction();
+  return (
+    <div className="space-y-3">
+      <p className="wrap-anywhere">
+        Save “{file.filename}” for reuse across conversations. It remains until
+        you delete it, within your existing storage limit.
+      </p>
+      <Feedback error>{action.error}</Feedback>
+      <div className="flex flex-wrap justify-end gap-2">
+        <button className="control" onClick={close}>
+          Cancel
+        </button>
+        <button
+          className="control"
+          data-variant="primary"
+          disabled={action.busy}
+          onClick={() =>
+            void action.run(async () => {
+              await save();
+              close();
+            })
+          }
+        >
+          Save to Library
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function LibraryFilePicker({
+  files,
+  limits,
+  close,
+  attach,
+}: {
+  files: DraftFile[];
+  limits: AttachmentLimits;
+  close: () => void;
+  attach: (files: Attachment[]) => void;
+}) {
+  const scope = useAccount(true).data?.session_scope;
+  const query = useQuery({
+    queryKey: ["account", "library", scope, "file-picker"],
+    queryFn: ({ signal }) => readFiles(signal),
+    gcTime: 0,
+    refetchOnMount: "always",
+  });
+  const [search, setSearch] = useState("");
+  const [chosen, setChosen] = useState<string[]>([]);
+  const existing = new Set(files.map((row) => row.file?.id));
+  const eligible = query.data?.enabled
+    ? query.data.items.filter(
+        (row) =>
+          row.scope === "library" &&
+          row.state === "ready" &&
+          !existing.has(row.id),
+      )
+    : [];
+  const selected = eligible.filter((row) => chosen.includes(row.id));
+  const usedBytes =
+    files.reduce((sum, row) => sum + (row.file?.size_bytes ?? 0), 0) +
+    selected.reduce((sum, row) => sum + (row.size_bytes ?? 0), 0);
+  return (
+    <div className="space-y-3">
+      <Field
+        label="Search Library files"
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+        maxLength={100}
+      />
+      <p role="status" className="secondary-text text-sm">
+        {files.length + selected.length} of {limits.max_files} files ·{" "}
+        {sizeLabel(usedBytes)} of {sizeLabel(limits.max_total_bytes)}
+      </p>
+      {query.isPending || query.isFetching ? (
+        <p role="status">Checking Library files…</p>
+      ) : query.isError ? (
+        <Feedback error>Could not load Library files.</Feedback>
+      ) : !eligible.length ? (
+        <p>No eligible saved Library files.</p>
+      ) : (
+        <fieldset className="space-y-2 max-h-64 overflow-y-auto">
+          <legend className="sr-only">Files to attach</legend>
+          {eligible
+            .filter((row) =>
+              `${row.label ?? ""} ${row.filename ?? ""}`
+                .toLowerCase()
+                .includes(search.toLowerCase()),
+            )
+            .map((row) => (
+              <label
+                key={row.id}
+                className="flex gap-3 items-center rounded-lg border shell-divider p-3 min-h-11"
+              >
+                <input
+                  type="checkbox"
+                  checked={chosen.includes(row.id)}
+                  onChange={(event) =>
+                    setChosen((prior) =>
+                      event.target.checked
+                        ? [...prior, row.id]
+                        : prior.filter((id) => id !== row.id),
+                    )
+                  }
+                  disabled={
+                    !chosen.includes(row.id) &&
+                    (files.length + selected.length >= limits.max_files ||
+                      usedBytes + (row.size_bytes ?? 0) >
+                        limits.max_total_bytes)
+                  }
+                />
+                <span className="min-w-0 wrap-anywhere">
+                  {row.label || row.filename}
+                  <span className="block secondary-text text-xs">
+                    {row.format?.toUpperCase()} · {sizeLabel(row.size_bytes)}
+                  </span>
+                </span>
+              </label>
+            ))}
+        </fieldset>
+      )}
+      <div className="flex flex-wrap justify-end gap-2">
+        <button className="control" onClick={close}>
+          Cancel
+        </button>
+        <button
+          className="control"
+          data-variant="primary"
+          disabled={
+            !selected.length ||
+            query.isFetching ||
+            query.isError ||
+            files.length + selected.length > limits.max_files ||
+            usedBytes > limits.max_total_bytes
+          }
+          onClick={() => {
+            attach(selected);
+            close();
+          }}
+        >
+          Attach selected
+        </button>
+      </div>
     </div>
   );
 }

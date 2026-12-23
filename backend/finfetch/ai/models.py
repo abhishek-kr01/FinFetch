@@ -6,6 +6,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     LargeBinary,
     String,
@@ -23,6 +24,7 @@ class Conversation(Base):
     __tablename__ = "ai_conversations"
     __table_args__ = (
         Index("ix_ai_conversations_owner_updated", "owner_id", "updated_at"),
+        UniqueConstraint("id", "owner_id", name="uq_ai_conversations_id_owner"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -77,18 +79,36 @@ class Attachment(Base):
     __table_args__ = (
         Index("ix_ai_attachments_conversation", "conversation_id"),
         Index("ix_ai_attachments_expiry", "expires_at"),
+        Index("ix_ai_attachments_owner", "owner_id"),
         CheckConstraint("size_bytes > 0 AND size_bytes <= 3145728", name="size"),
+        CheckConstraint(
+            "(scope = 'chat' AND conversation_id IS NOT NULL AND expires_at IS NOT NULL AND saved_at IS NULL) OR (scope = 'library' AND conversation_id IS NULL AND expires_at IS NULL AND saved_at IS NOT NULL)",
+            name="scope",
+        ),
+        ForeignKeyConstraint(
+            ["conversation_id", "owner_id"],
+            ["ai_conversations.id", "ai_conversations.owner_id"],
+            ondelete="CASCADE",
+            name="fk_ai_attachments_conversation_owner",
+        ),
     )
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
-    conversation_id: Mapped[UUID] = mapped_column(
-        ForeignKey("ai_conversations.id", ondelete="CASCADE")
+    owner_id: Mapped[UUID] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE")
     )
+    conversation_id: Mapped[UUID | None]
+    scope: Mapped[str] = mapped_column(String(7), server_default="chat")
     filename: Mapped[str] = mapped_column(String(120))
+    label: Mapped[str | None] = mapped_column(String(120))
     format: Mapped[str] = mapped_column(String(4))
     size_bytes: Mapped[int]
     details: Mapped[dict[str, Any]] = mapped_column(JSONB)
     content: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    original_available: Mapped[bool] = mapped_column(server_default=text("true"))
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    saved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 ACTIVE_STATES = ("queued", "running")

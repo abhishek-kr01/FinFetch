@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from google.genai import types
 from httpx import Response
@@ -301,6 +302,183 @@ def start(
             headers={**csrf(client), "Idempotency-Key": str(uuid4())},
         ),
     )
+
+
+@pytest.mark.integration
+def test_library_file_promotion_reuse_download_and_invalidation(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = settings.model_copy(
+        update={"ai_fixtures": True, "attachment_fixtures": True}
+    )
+    original = b"Quarter,Amount\nQ1,12.10\nQ2,0.20\n"
+    with client_for(config) as owner, client_for(config) as stranger:
+        email = address()
+        verified_account(owner, email)
+        verified_account(stranger, address())
+        first = send(owner, "/conversations").json()["id"]
+        second = send(owner, "/conversations").json()["id"]
+        third = send(owner, "/conversations").json()["id"]
+        foreign = send(stranger, "/conversations").json()["id"]
+        raw = upload(owner, first, "sample.csv", original)
+        assert raw.status_code == 201
+        fid = raw.json()["id"]
+        selected = {"file_id": fid, "sheet": "CSV", "cell_range": "B2:B3"}
+        assert raw.json()["scope"] == "chat" and raw.json()["expires_at"]
+        assert owner.get("/api/v1/library").json()["counts"]["file"] == 1
+        assert (
+            owner.get("/api/v1/library?category=file&file_scope=chat").json()["total"]
+            == 1
+        )
+        assert start(owner, second, [selected]).status_code == 422
+        for suffix in ("", "/download", "/impact"):
+            assert stranger.get(f"/api/v1/files/{fid}{suffix}").status_code == 404
+        assert send(stranger, f"/files/{fid}/save").status_code == 404
+        assert send(stranger, f"/files/{fid}/preview", selected).status_code == 404
+        assert owner.post(f"/api/v1/files/{fid}/save").status_code == 403
+        for _ in range(2):
+            promoted = send(owner, f"/files/{fid}/save")
+            assert promoted.status_code == 200
+            assert (
+                promoted.json()["id"] == fid
+                and promoted.json()["scope"] == "library"
+                and promoted.json()["expires_at"] is None
+            )
+        assert (
+            send(owner, f"/files/{fid}?draft_only=true", method="DELETE").status_code
+            == 409
+        )
+        assert owner.get("/api/v1/files").json()["usage"]["used_bytes"] == len(original)
+        assert owner.get("/api/v1/files").json()["usage"]["used_files"] == 1
+        assert (
+            owner.get("/api/v1/library?category=file&file_scope=library").json()[
+                "total"
+            ]
+            == 1
+        )
+        assert (
+            send(owner, f"/files/{fid}", {"title": "Revenue sample"}, "PATCH").json()[
+                "filename"
+            ]
+            == "sample.csv"
+        )
+        assert owner.get("/api/v1/library?category=file&q=revenue").json()["total"] == 1
+        preview = send(owner, f"/files/{fid}/preview", selected)
+        assert preview.status_code == 200 and "12.1" in preview.json()["text"]
+        download = owner.get(f"/api/v1/files/{fid}/download")
+        assert (
+            download.content == original
+            and download.headers["content-type"] == "application/octet-stream"
+        )
+        assert (
+            "attachment;" in download.headers["content-disposition"]
+            and download.headers["x-content-type-options"] == "nosniff"
+        )
+        assert "no-store" in download.headers["cache-control"]
+        assert start(stranger, foreign, [selected]).status_code == 422
+        assert (
+            send(owner, f"/conversations/{first}", method="DELETE").status_code == 204
+        )
+        assert owner.get(f"/api/v1/files/{fid}").status_code == 200
+        runs = []
+        for chat in (second, third):
+            begun = start(owner, chat, [selected])
+            assert begun.status_code == 202, begun.text
+            rid = begun.json()["id"]
+            assert owner.get(f"/api/v1/ai/runs/{rid}/stream").status_code == 200
+            assert send(owner, f"/ai/runs/{rid}/save").status_code == 200
+            runs.append(rid)
+        assert owner.get(f"/api/v1/files/{fid}/impact").json() == {
+            "conversations": 2,
+            "saved_responses": 2,
+        }
+        queued = start(owner, third, [selected])
+        assert queued.status_code == 202
+        queued_id = queued.json()["id"]
+        assert send(owner, f"/files/{fid}", method="DELETE").status_code == 204
+        assert owner.get(f"/api/v1/ai/runs/{queued_id}").json()["state"] == "cancelled"
+        assert owner.get(f"/api/v1/files/{fid}/download").status_code == 404
+        assert owner.get("/api/v1/files").json()["usage"]["used_bytes"] == 0
+        for rid in runs:
+            view = owner.get(f"/api/v1/ai/runs/{rid}").json()
+            assert (
+                not view["can_save"]
+                and not view["can_export"]
+                and view["presentation"] is None
+            )
+            assert "12.3" not in view["content"]
+            assert send(owner, f"/ai/runs/{rid}/export").status_code == 403
+            assert not owner.get(f"/api/v1/library/response/{rid}").json()["available"]
+
+        # New private synthetic images retain exactly one original object, while
+        # previews strip metadata. A legacy sanitized image is labeled separately.
+        metadata = PngInfo()
+        metadata.add_text("private", "synthetic marker")
+        buffer = io.BytesIO()
+        Image.new("RGB", (8, 6)).save(buffer, format="PNG", pnginfo=metadata)
+        original_image = buffer.getvalue()
+        uploaded = owner.post(
+            "/api/v1/files",
+            content=original_image,
+            headers={
+                **csrf(owner),
+                "X-FinFetch-Scope": "library",
+                "X-FinFetch-Filename": "image.png",
+                "X-FinFetch-Synthetic": "true",
+                "Content-Type": "application/octet-stream",
+            },
+        )
+        assert uploaded.status_code == 201, uploaded.text
+        image_id = uploaded.json()["id"]
+        assert uploaded.json()["original_available"]
+        assert owner.get(f"/api/v1/files/{image_id}/download").content == original_image
+        result = send(owner, f"/files/{image_id}/preview", {"file_id": image_id}).json()
+        with Image.open(io.BytesIO(base64.b64decode(result["image"]))) as image:
+            assert "private" not in image.info
+        # Management remains available even if processing is subsequently gated.
+        app = cast(FastAPI, owner.app)
+        app.state.config = config.model_copy(update={"attachment_fixtures": False})
+        try:
+            gated = owner.get("/api/v1/files").json()
+            assert not gated["enabled"] and gated["items"][0]["state"] == "unavailable"
+            assert owner.get(f"/api/v1/files/{image_id}/download").status_code == 503
+            assert (
+                send(
+                    owner, f"/files/{image_id}/preview", {"file_id": image_id}
+                ).status_code
+                == 503
+            )
+        finally:
+            app.state.config = config
+        monkeypatch.setattr(attachments, "ACCOUNT_FILES", 1)
+        assert (
+            upload(owner, second, "more.txt", b"synthetic content").status_code == 409
+        )
+
+        async def verify_cleanup() -> None:
+            database = Database(config.database)
+            try:
+                assert (
+                    await attachments.cleanup(
+                        config, datetime.now(UTC) + timedelta(days=8)
+                    )
+                    >= 0
+                )
+                async with database.sessions.begin() as db:
+                    row = await db.get(Attachment, UUID(image_id))
+                    assert row is not None and row.expires_at is None
+                    account = await db.scalar(
+                        select(Account).where(Account.email == email)
+                    )
+                    assert account is not None
+                    await queue_deletion(db, account)
+                await purge_accounts(database)
+                async with database.sessions.begin() as db:
+                    assert await db.get(Attachment, UUID(image_id)) is None
+            finally:
+                await database.close()
+
+        asyncio.run(verify_cleanup())
 
 
 @pytest.mark.integration

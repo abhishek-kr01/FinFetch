@@ -84,7 +84,7 @@ jobs:
         working-directory: frontend
         env:
           FINFETCH_ATTACHMENT_FIXTURES: "true"
-        run: npx --no-install playwright test tests/e2e/attachments.spec.ts
+        run: npx --no-install playwright test tests/e2e/attachments.spec.ts tests/e2e/library-files.spec.ts
       - name: Check dependency advisories
         run: |
           failed=0

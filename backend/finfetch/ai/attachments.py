@@ -14,20 +14,27 @@ from uuid import UUID
 
 from google.genai import types
 from openpyxl.utils.cell import range_boundaries  # type: ignore[import-untyped]
-from sqlalchemy import func, select, text, update
+from sqlalchemy import Select, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
 from finfetch.ai.attachment_contracts import (
     ACCOUNT_BYTES,
+    ACCOUNT_FILES,
     GLOBAL_BYTES,
+    GLOBAL_FILES,
     MAX_FILE,
     MAX_FILES,
     MAX_PAGES,
     Details,
+    FileCollection,
+    FileImpact,
+    FilePreview,
+    FileScope,
     FileView,
     Format,
     Selection,
+    StorageUsage,
 )
 from finfetch.ai.models import ACTIVE_STATES, Attachment, Conversation, Message, Run
 from finfetch.ai.presentation import Citation, Figure, Presentation
@@ -138,31 +145,64 @@ async def parse(
     return result
 
 
-def view(row: Attachment, selection: Selection | None = None) -> FileView:
+def view(
+    row: Attachment, selection: Selection | None = None, *, available: bool = True
+) -> FileView:
     return FileView(
         id=row.id,
         filename=row.filename,
+        label=row.label,
         format=cast(Format, row.format),
         size_bytes=row.size_bytes,
         details=Details.model_validate(row.details),
         expires_at=row.expires_at,
-        state="ready",
+        scope=cast(FileScope, row.scope),
+        created_at=row.created_at,
+        saved_at=row.saved_at,
+        updated_at=row.updated_at,
+        original_available=row.original_available,
+        state="ready" if available else "unavailable",
         selection=selection,
     )
 
 
-async def owned(db: AsyncSession, owner: UUID, file_id: UUID) -> Attachment | None:
-    return await db.scalar(
-        select(Attachment)
-        .join(Conversation, Conversation.id == Attachment.conversation_id)
-        .where(Attachment.id == file_id, Conversation.owner_id == owner)
+async def owned(
+    db: AsyncSession, owner: UUID, file_id: UUID, *, with_content: bool = False
+) -> Attachment | None:
+    query = select(Attachment).where(
+        Attachment.id == file_id, Attachment.owner_id == owner
+    )
+    if with_content:
+        query = query.options(undefer(Attachment.content))
+    return await db.scalar(query)
+
+
+def current(row: Attachment, at: datetime) -> bool:
+    return row.scope == "library" or (
+        row.expires_at is not None and row.expires_at > at
+    )
+
+
+async def collection(
+    db: AsyncSession, settings: Settings, owner: UUID, at: datetime
+) -> FileCollection:
+    rows = list(
+        await db.scalars(select(Attachment).where(Attachment.owner_id == owner))
+    )
+    can_access = enabled(settings)
+    return FileCollection(
+        items=[view(row, available=can_access and current(row, at)) for row in rows],
+        usage=StorageUsage(
+            used_bytes=sum(row.size_bytes for row in rows), used_files=len(rows)
+        ),
+        enabled=can_access,
     )
 
 
 async def store(
     db: AsyncSession,
     owner: UUID,
-    conversation: UUID,
+    conversation: UUID | None,
     name: str,
     kind: Format,
     raw: bytes,
@@ -186,16 +226,13 @@ async def store(
             select(
                 func.count(Attachment.id),
                 func.coalesce(func.sum(Attachment.size_bytes), 0),
-            )
-            .select_from(Attachment)
-            .join(Conversation, Conversation.id == Attachment.conversation_id)
-            .where(Conversation.owner_id == owner)
+            ).where(Attachment.owner_id == owner)
         )
     ).one()
     if (
-        count >= 100
+        count >= ACCOUNT_FILES
         or size + len(raw) > ACCOUNT_BYTES
-        or global_count >= 1000
+        or global_count >= GLOBAL_FILES
         or global_size + len(raw) > GLOBAL_BYTES
     ):
         raise IdentityError(
@@ -204,17 +241,56 @@ async def store(
             "Attachment storage is full. Remove files before uploading.",
         )
     row = Attachment(
+        owner_id=owner,
         conversation_id=conversation,
+        scope="chat" if conversation else "library",
         filename=name,
         format=kind,
         content=raw,
         size_bytes=len(raw),
         details=details.model_dump(mode="json"),
-        expires_at=at + timedelta(hours=24),
+        created_at=at,
+        updated_at=at,
+        saved_at=at if conversation is None else None,
+        expires_at=at + timedelta(hours=24) if conversation else None,
     )
     db.add(row)
     await db.flush()
     return view(row)
+
+
+def promote(row: Attachment, at: datetime) -> FileView:
+    if not current(row, at):
+        raise unavailable()
+    if row.scope == "chat":
+        row.scope = "library"
+        row.conversation_id = None
+        row.expires_at = None
+        row.saved_at = row.updated_at = at
+    return view(row)
+
+
+async def preview(row: Attachment, item: Selection) -> FilePreview:
+    if item.file_id != row.id:
+        raise unavailable()
+    validate_scope(row, item)
+    if upload_slots.locked():
+        raise IdentityError(
+            429, "attachment_busy", "File checking is busy. Try again shortly.", 5
+        )
+    async with upload_slots:
+        result = await parse(row.content, cast(Format, row.format), item)
+    preview = FilePreview(
+        summary=str(result["summary"]),
+        text=str(result["text"])
+        if "text" in result and row.format in ("csv", "xlsx")
+        else None,
+    )
+    if row.format in ("png", "jpg"):
+        # Only the parser-produced, metadata-stripped image is rendered.
+        preview.image = str(result["media"])
+        preview.image_mime = "image/png" if row.format == "png" else "image/jpeg"
+    return preview
 
 
 def validate_scope(row: Attachment, item: Selection) -> int:
@@ -270,15 +346,14 @@ async def check(
     require_enabled(settings)
     if len(items) > MAX_FILES or len({item.file_id for item in items}) != len(items):
         raise unavailable()
-    query = (
-        select(Attachment)
-        .join(Conversation, Conversation.id == Attachment.conversation_id)
-        .where(
-            Conversation.owner_id == owner,
-            Attachment.conversation_id == conversation,
-            Attachment.id.in_([item.file_id for item in items]),
-            Attachment.expires_at > at,
-        )
+    query = select(Attachment).where(
+        Attachment.owner_id == owner,
+        or_(Attachment.scope == "library", Attachment.conversation_id == conversation),
+        select(Conversation.id)
+        .where(Conversation.id == conversation, Conversation.owner_id == owner)
+        .exists(),
+        Attachment.id.in_([item.file_id for item in items]),
+        or_(Attachment.scope == "library", Attachment.expires_at > at),
     )
     if with_content:
         query = query.options(undefer(Attachment.content))
@@ -296,7 +371,8 @@ async def check(
         )
     if touch:
         for row in ordered:
-            row.expires_at = at + timedelta(days=7)
+            if row.scope == "chat":
+                row.expires_at = at + timedelta(days=7)
     return ordered
 
 
@@ -424,27 +500,58 @@ async def analyze(
     return response
 
 
-async def remove(db: AsyncSession, row: Attachment, at: datetime) -> None:
-    # The immutable selection in the user message remains as an unavailable
-    # reference. Erase derived text and cancel runs before removing bytes.
-    prompts = select(Message.id).where(
-        Message.conversation_id == row.conversation_id,
-        Message.attachment_refs.contains([{"file_id": str(row.id)}]),
+def references(row: Attachment) -> Select[UUID]:
+    return (
+        select(Message.id)
+        .join(Conversation, Message.conversation_id == Conversation.id)
+        .where(
+            Conversation.owner_id == row.owner_id,
+            Message.attachment_refs.contains([{"file_id": str(row.id)}]),
+        )
     )
+
+
+async def impact(db: AsyncSession, row: Attachment) -> FileImpact:
+    prompts = references(row)
+    conversations = await db.scalar(
+        select(func.count(func.distinct(Message.conversation_id))).where(
+            Message.id.in_(prompts)
+        )
+    )
+    saved = await db.scalar(
+        select(func.count(Run.id)).where(
+            Run.owner_id == row.owner_id,
+            Run.prompt_id.in_(prompts),
+            Run.saved_at.is_not(None),
+        )
+    )
+    return FileImpact(conversations=conversations or 0, saved_responses=saved or 0)
+
+
+async def remove(db: AsyncSession, row: Attachment, at: datetime) -> None:
+    # Preserve only the opaque unavailable reference across all owned chats.
+    prompts = references(row)
+    affected = select(Run.response_id).where(
+        Run.owner_id == row.owner_id, Run.prompt_id.in_(prompts)
+    )
+    await db.execute(update(Message).where(Message.id.in_(affected)).values(content=""))
     await db.execute(
         update(Run)
-        .where(Run.prompt_id.in_(prompts), Run.state.in_(ACTIVE_STATES))
+        .where(
+            Run.owner_id == row.owner_id,
+            Run.prompt_id.in_(prompts),
+            Run.state.in_(ACTIVE_STATES),
+        )
         .values(
             state="cancelled",
             finished_at=at,
-            revision=Run.revision + 1,
-            tool_result={"attachment": True},
+            failure_code="attachment_unavailable",
         )
     )
     await db.execute(
         update(Run)
-        .where(Run.prompt_id.in_(prompts))
-        .values(tool_result={"attachment": True})
+        .where(Run.owner_id == row.owner_id, Run.prompt_id.in_(prompts))
+        .values(tool_result={"attachment": True}, revision=Run.revision + 1)
     )
     for prompt in await db.scalars(select(Message).where(Message.id.in_(prompts))):
         prompt.attachment_refs = [
@@ -458,9 +565,12 @@ async def purge_expired(db: AsyncSession, owner: UUID, at: datetime) -> int:
     rows = list(
         await db.scalars(
             select(Attachment)
-            .join(Conversation, Conversation.id == Attachment.conversation_id)
-            .where(Conversation.owner_id == owner, Attachment.expires_at <= at)
-            .limit(100)
+            .where(
+                Attachment.owner_id == owner,
+                Attachment.scope == "chat",
+                Attachment.expires_at <= at,
+            )
+            .limit(ACCOUNT_FILES)
         )
     )
     for row in rows:
@@ -476,9 +586,8 @@ async def cleanup(settings: Settings, at: datetime) -> int:
         async with dbs.sessions.begin() as db:
             owners = list(
                 await db.scalars(
-                    select(Conversation.owner_id)
-                    .join(Attachment, Attachment.conversation_id == Conversation.id)
-                    .where(Attachment.expires_at <= at)
+                    select(Attachment.owner_id)
+                    .where(Attachment.scope == "chat", Attachment.expires_at <= at)
                     .distinct()
                     .limit(25)
                 )
@@ -486,10 +595,11 @@ async def cleanup(settings: Settings, at: datetime) -> int:
         count = 0
         for owner in owners:
             async with dbs.sessions.begin() as db:
-                await db.scalar(
+                account = await db.scalar(
                     select(Account.id).where(Account.id == owner).with_for_update()
                 )
-                count += await purge_expired(db, owner, at)
+                if account is not None:
+                    count += await purge_expired(db, owner, at)
         return count
     finally:
         await dbs.close()

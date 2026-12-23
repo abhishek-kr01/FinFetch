@@ -10,6 +10,9 @@ MAX_FILES = 3
 MAX_PAGES = 20
 ACCOUNT_BYTES = 100 * 1024 * 1024
 GLOBAL_BYTES = 256 * 1024 * 1024
+ACCOUNT_FILES = 100
+GLOBAL_FILES = 1000
+FileScope = Literal["chat", "library"]
 
 
 class Selection(BaseModel):
@@ -61,10 +64,16 @@ class Details(BaseModel):
 class FileView(BaseModel):
     id: UUID
     filename: str | None = None
+    label: str | None = None
     format: Format | None = None
     size_bytes: int | None = None
     details: Details | None = None
     expires_at: datetime | None = None
+    scope: FileScope | None = None
+    created_at: datetime | None = None
+    saved_at: datetime | None = None
+    updated_at: datetime | None = None
+    original_available: bool | None = None
     state: Literal["ready", "unavailable"]
     selection: Selection | None = None
 
@@ -76,3 +85,42 @@ class Limits(BaseModel):
     account_bytes: int = ACCOUNT_BYTES
     max_pdf_pages: int = MAX_PAGES
     max_selection_cells: int = 400
+    account_files: int = ACCOUNT_FILES
+
+
+class StorageUsage(BaseModel):
+    used_bytes: int = 0
+    used_files: int = 0
+    account_bytes: int = ACCOUNT_BYTES
+    account_files: int = ACCOUNT_FILES
+
+
+class FileCollection(BaseModel):
+    items: list[FileView]
+    usage: StorageUsage
+    enabled: bool
+
+
+class FileLabel(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    title: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=1,
+            max_length=120,
+            pattern=r"^[^\x00-\x1f\x7f]+$",
+        ),
+    ]
+
+
+class FilePreview(BaseModel):
+    summary: str
+    text: str | None = None
+    image: str | None = None
+    image_mime: Literal["image/png", "image/jpeg"] | None = None
+
+
+class FileImpact(BaseModel):
+    conversations: int
+    saved_responses: int

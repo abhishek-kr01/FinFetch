@@ -2,6 +2,7 @@ import { z } from "zod";
 import { request } from "@/lib/api/account";
 import { comparisonSpec } from "@/lib/comparison";
 import { screenSpec } from "@/lib/screener";
+import { attachment, storageUsage } from "@/lib/api/ai";
 
 export const kinds = [
   "screener",
@@ -11,6 +12,7 @@ export const kinds = [
   "note",
   "response",
   "chat",
+  "file",
 ] as const;
 const kind = z.enum(kinds);
 const stamp = z.iso.datetime({ offset: true });
@@ -19,8 +21,8 @@ const item = z
     kind,
     id: z.uuid(),
     title: z.string(),
-    saved_at: stamp,
-    updated_at: stamp,
+    saved_at: stamp.nullable(),
+    updated_at: stamp.nullable(),
     available: z.boolean(),
     markets: z.array(z.enum(["US", "IN"])).max(2),
     mode: z.enum(["real", "synthetic"]).nullable(),
@@ -31,8 +33,21 @@ const item = z
     content: z.string().max(4000).nullable(),
     conversation_id: z.uuid().nullable(),
     response_id: z.uuid().nullable(),
+    file: attachment.nullable(),
   })
   .refine((row) => {
+    if (row.kind === "file")
+      return (
+        row.file?.id === row.id &&
+        row.file.state === (row.available ? "ready" : "unavailable") &&
+        !row.source_url &&
+        !row.screen &&
+        !row.comparison &&
+        !row.content &&
+        !row.conversation_id &&
+        !row.response_id
+      );
+    if (row.file || !row.saved_at || !row.updated_at) return false;
     if (!row.available)
       return (
         !row.source_url &&
@@ -80,13 +95,22 @@ const page = z.object({
   items: z.array(item).max(25),
   counts: z.record(kind, z.int().nonnegative()),
   total: z.int().nonnegative(),
+  all_count: z.int().nonnegative(),
+  file_counts: z.object({
+    all: z.int().nonnegative(),
+    library: z.int().nonnegative(),
+    chat: z.int().nonnegative(),
+  }),
+  storage: storageUsage,
+  files_enabled: z.boolean(),
   next_cursor: z.string().max(60).nullable(),
 });
 
 export type LibraryItem = z.infer<typeof item>;
 export type LibraryKind = z.infer<typeof kind>;
 export type Category = LibraryKind | "all";
-export type Sort = "updated" | "saved" | "title";
+export type Sort = "updated" | "saved" | "title" | "size";
+export type FileFilter = "all" | "library" | "chat";
 
 export function readLibrary(
   category: Category,
@@ -94,8 +118,14 @@ export function readLibrary(
   sort: Sort,
   cursor: string | null,
   signal: AbortSignal,
+  fileScope: FileFilter = "all",
 ) {
-  const query = new URLSearchParams({ category, q, sort });
+  const query = new URLSearchParams({
+    category,
+    q,
+    sort,
+    file_scope: fileScope,
+  });
   if (cursor) query.set("cursor", cursor);
   return request(`/library?${query}`, page, 200, { signal });
 }

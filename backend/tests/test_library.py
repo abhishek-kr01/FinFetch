@@ -276,7 +276,12 @@ def test_library_ownership_reuse_permissions_and_purge(settings: Settings) -> No
 
                 first = (await client.get("/api/v1/library?limit=3&sort=title")).json()
                 assert first["total"] == 7 and len(first["items"]) == 3
-                assert all(count == 1 for count in first["counts"].values())
+                assert first["counts"]["file"] == 0
+                assert all(
+                    count == 1
+                    for kind, count in first["counts"].items()
+                    if kind != "file"
+                )
                 second = (
                     await client.get(
                         "/api/v1/library",

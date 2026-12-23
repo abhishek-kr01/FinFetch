@@ -1,10 +1,9 @@
 import asyncio
-import base64
 import json
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from typing import Annotated, cast
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 from uuid import UUID
 
 from anyio import CancelScope
@@ -14,7 +13,16 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from finfetch.ai import attachments, intents, research_tools, service, tool_loop
-from finfetch.ai.attachment_contracts import MAX_FILE, Details, FileView, Selection
+from finfetch.ai.attachment_contracts import (
+    MAX_FILE,
+    Details,
+    FileCollection,
+    FileImpact,
+    FileLabel,
+    FilePreview,
+    FileView,
+    Selection,
+)
 from finfetch.ai.contracts import (
     Ask,
     ConversationView,
@@ -131,17 +139,25 @@ async def upload_file(request: Request) -> FileView:
         raise IdentityError(
             422, "synthetic_required", "Choose a non-sensitive synthetic fixture file."
         )
-    try:
-        conversation = UUID(request.headers.get("x-finfetch-conversation", ""))
-    except ValueError:
-        raise service.missing() from None
+    scope = request.headers.get("x-finfetch-scope", "chat")
+    conversation: UUID | None = None
+    if scope == "chat":
+        try:
+            conversation = UUID(request.headers.get("x-finfetch-conversation", ""))
+        except ValueError:
+            raise service.missing() from None
+    elif scope != "library" or request.headers.get("x-finfetch-conversation"):
+        raise IdentityError(
+            422, "invalid_file_scope", "Choose a chat or explicitly save to Library."
+        )
     name, kind = attachments.filename_and_format(
         unquote(request.headers.get("x-finfetch-filename", ""))
     )
     async with database(request).sessions.begin() as db:
         account, _ = await require_session(request, db)
         owner = account.id
-        await service.owned(db, owner, conversation)
+        if conversation is not None:
+            await service.owned(db, owner, conversation)
     await throttle(request, "attachment_upload", str(owner), maximum=12)
     if attachments.upload_slots.locked():
         raise IdentityError(
@@ -163,8 +179,6 @@ async def upload_file(request: Request) -> FileView:
             ) from None
         raw = bytes(data)
         parsed = await attachments.parse(raw, kind)
-        if "media" in parsed:
-            raw = base64.b64decode(parsed["media"], validate=True)
         details = Details.model_validate(parsed["details"])
         if kind in ("csv", "xlsx") and not details.sheets:
             raise IdentityError(
@@ -174,11 +188,18 @@ async def upload_file(request: Request) -> FileView:
             account, _ = await require_session(request, db, lock=True)
             if account.id != owner:
                 raise service.missing()
-            await service.owned(db, owner, conversation)
+            if conversation is not None:
+                await service.owned(db, owner, conversation)
             await attachments.purge_expired(db, owner, now())
             return await attachments.store(
                 db, owner, conversation, name, kind, raw, details, now()
             )
+
+
+@router.get("/files")
+async def list_files(request: Request, owner: Owner) -> FileCollection:
+    db, account = owner
+    return await attachments.collection(db, config(request), account, now())
 
 
 @router.get("/files/{file_id}")
@@ -186,17 +207,91 @@ async def read_file(request: Request, owner: Owner, file_id: UUID) -> FileView:
     attachments.require_enabled(config(request))
     db, account = owner
     row = await attachments.owned(db, account, file_id)
-    if row is None or row.expires_at <= now():
+    if row is None or not attachments.current(row, now()):
         raise service.missing()
     return attachments.view(row)
 
 
-@router.delete("/files/{file_id}", status_code=204)
-async def delete_file(owner: Owner, file_id: UUID) -> Response:
+@router.post("/files/{file_id}/save")
+async def save_file(request: Request, owner: Owner, file_id: UUID) -> FileView:
+    attachments.require_enabled(config(request))
+    db, account = owner
+    row = await attachments.owned(db, account, file_id)
+    if row is None or not attachments.current(row, now()):
+        raise service.missing()
+    return attachments.promote(row, now())
+
+
+@router.patch("/files/{file_id}")
+async def rename_file(
+    request: Request, owner: Owner, file_id: UUID, body: FileLabel
+) -> FileView:
     db, account = owner
     row = await attachments.owned(db, account, file_id)
     if row is None:
         raise service.missing()
+    row.label, row.updated_at = body.title, now()
+    return attachments.view(
+        row,
+        available=attachments.enabled(config(request))
+        and attachments.current(row, now()),
+    )
+
+
+@router.get("/files/{file_id}/impact")
+async def file_impact(owner: Owner, file_id: UUID) -> FileImpact:
+    db, account = owner
+    row = await attachments.owned(db, account, file_id)
+    if row is None:
+        raise service.missing()
+    return await attachments.impact(db, row)
+
+
+@router.get("/files/{file_id}/download")
+async def download_file(request: Request, owner: Owner, file_id: UUID) -> Response:
+    attachments.require_enabled(config(request))
+    db, account = owner
+    row = await attachments.owned(db, account, file_id, with_content=True)
+    if row is None or not attachments.current(row, now()):
+        raise service.missing()
+    return Response(
+        row.content,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"download.{row.format}\"; filename*=UTF-8''{quote(row.filename, safe='')}",
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
+
+
+@router.post("/files/{file_id}/preview")
+async def preview_file(
+    request: Request, owner: Owner, file_id: UUID, body: Selection
+) -> FilePreview:
+    attachments.require_enabled(config(request))
+    db, account = owner
+    row = await attachments.owned(db, account, file_id, with_content=True)
+    if row is None or not attachments.current(row, now()):
+        raise service.missing()
+    return await attachments.preview(row, body)
+
+
+@router.delete("/files/{file_id}", status_code=204)
+async def delete_file(
+    owner: Owner, file_id: UUID, draft_only: bool = False
+) -> Response:
+    db, account = owner
+    row = await attachments.owned(db, account, file_id)
+    if row is None:
+        raise service.missing()
+    if draft_only and row.scope == "library":
+        raise IdentityError(
+            409,
+            "file_saved",
+            "This file is saved to Library. Remove it from the draft without deleting it.",
+        )
     await attachments.remove(db, row, now())
     return Response(status_code=204)
 

@@ -54,9 +54,10 @@ export const fileSelection = z.object({
   sheet: z.string().nullish(),
   cell_range: z.string().nullish(),
 });
-const attachment = z.object({
+export const attachment = z.object({
   id: uuid,
   filename: z.string().nullable(),
+  label: z.string().nullish(),
   format: z
     .enum(["pdf", "csv", "xlsx", "png", "jpg", "txt", "docx"])
     .nullable(),
@@ -74,7 +75,37 @@ const attachment = z.object({
     })
     .nullable(),
   expires_at: stamp.nullable(),
+  scope: z.enum(["chat", "library"]).nullish(),
+  created_at: stamp.nullish(),
+  saved_at: stamp.nullish(),
+  updated_at: stamp.nullish(),
+  original_available: z.boolean().nullish(),
   selection: fileSelection.nullable(),
+});
+export const storageUsage = z.object({
+  used_bytes: z.int().nonnegative(),
+  used_files: z.int().nonnegative(),
+  account_bytes: z.int().positive(),
+  account_files: z.int().positive(),
+});
+const fileCollection = z.object({
+  items: z.array(attachment).max(100),
+  usage: storageUsage,
+  enabled: z.boolean(),
+});
+const filePreview = z.object({
+  summary: z.string(),
+  text: z.string().nullable(),
+  image: z
+    .string()
+    .max(4194304)
+    .regex(/^[A-Za-z0-9+/=]+$/)
+    .nullable(),
+  image_mime: z.enum(["image/png", "image/jpeg"]).nullable(),
+});
+const fileImpact = z.object({
+  conversations: z.int().nonnegative(),
+  saved_responses: z.int().nonnegative(),
 });
 const attachmentLimits = z.object({
   max_file_bytes: z.int().positive(),
@@ -292,14 +323,16 @@ export function createConversation(csrf: string) {
 }
 export function uploadAttachment(
   csrf: string,
-  conversation: string,
+  conversation: string | null,
   file: File,
 ) {
   return request("/files", attachment, 201, {
     method: "POST",
     headers: {
       "X-FinFetch-CSRF": csrf,
-      "X-FinFetch-Conversation": uuid.parse(conversation),
+      ...(conversation === null
+        ? { "X-FinFetch-Scope": "library" }
+        : { "X-FinFetch-Conversation": uuid.parse(conversation) }),
       "X-FinFetch-Filename": encodeURIComponent(file.name),
       "X-FinFetch-Synthetic": "true",
       "Content-Type": "application/octet-stream",
@@ -307,8 +340,75 @@ export function uploadAttachment(
     body: file,
   });
 }
-export function deleteAttachment(csrf: string, id: string) {
-  return change(`/files/${uuid.parse(id)}`, z.undefined(), 204, csrf, "DELETE");
+export function readFiles(signal?: AbortSignal) {
+  return request("/files", fileCollection, 200, { signal });
+}
+export async function readAttachment(id: string, signal?: AbortSignal) {
+  const result = await request(`/files/${uuid.parse(id)}`, attachment, 200, {
+    signal,
+  });
+  if (result.id !== id) throw new Error("Unexpected file response.");
+  return result;
+}
+export function promoteAttachment(csrf: string, id: string) {
+  return change(`/files/${uuid.parse(id)}/save`, attachment, 200, csrf, "POST");
+}
+export function renameAttachment(csrf: string, id: string, title: string) {
+  return change(`/files/${uuid.parse(id)}`, attachment, 200, csrf, "PATCH", {
+    title,
+  });
+}
+export function readFileImpact(id: string, signal?: AbortSignal) {
+  return request(`/files/${uuid.parse(id)}/impact`, fileImpact, 200, {
+    signal,
+  });
+}
+export function previewAttachment(csrf: string, selection: FileSelection) {
+  return change(
+    `/files/${uuid.parse(selection.file_id)}/preview`,
+    filePreview,
+    200,
+    csrf,
+    "POST",
+    selection,
+  );
+}
+export async function downloadAttachment(file: Attachment) {
+  const response = await fetch(
+    `/api/v1/files/${uuid.parse(file.id)}/download`,
+    {
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
+    },
+  );
+  if (
+    !response.ok ||
+    response.headers.get("content-type") !== "application/octet-stream"
+  )
+    throw new Error("File is unavailable for download.");
+  const data = await response.blob();
+  if (
+    !data.size ||
+    data.size > 3 * 1024 * 1024 ||
+    data.size !== file.size_bytes
+  )
+    throw new Error("Unexpected file download.");
+  const url = URL.createObjectURL(data);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = file.filename ?? "download";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+export function deleteAttachment(csrf: string, id: string, draftOnly = false) {
+  return change(
+    `/files/${uuid.parse(id)}${draftOnly ? "?draft_only=true" : ""}`,
+    z.undefined(),
+    204,
+    csrf,
+    "DELETE",
+  );
 }
 export function renameConversation(csrf: string, id: string, title: string) {
   return change(path(id), conversation, 200, csrf, "PATCH", { title });
