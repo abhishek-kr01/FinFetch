@@ -104,7 +104,8 @@ async def save_response(request: Request, owner: Owner, run_id: UUID) -> RunView
         raise IdentityError(
             403, "save_unavailable", "Current evidence is unavailable for saving."
         )
-    run.saved_at = now()
+    if run.saved_at is None:
+        run.saved_at = now()
     return view.model_copy(update={"saved": True})
 
 
@@ -113,6 +114,8 @@ async def unsave_response(owner: Owner, run_id: UUID) -> Response:
     db, account = owner
     run, _ = await service.get_run(db, account, run_id)
     run.saved_at = None
+    run.saved_title = None
+    run.saved_updated_at = None
     return Response(status_code=204)
 
 

@@ -216,7 +216,9 @@ For FinFetch-created synthetic market fixtures only, explicitly provision the se
 uv run --locked python -m finfetch.ai.fixtures --export
 ```
 
-This respects existing current rights versions, denials, revocations and expiration. Other providers remain gated. Copy and text download use the server-authorized response projection; saving stores an owned marker on the existing response, subject to its current evidence and retention. Library browsing follows in M7. Private file processing and live Gemini inference remain disabled.
+This respects existing current rights versions, denials, revocations and expiration. Other providers remain gated. Copy and text download use the server-authorized response projection; saving stores an owned marker on the existing response, subject to its current evidence and retention. Private file processing and live Gemini inference remain disabled.
+
+The signed-in `/library` workspace uses verified local accounts and the existing synthetic research and AI gates. It lists saved screens, comparisons, news and report bookmarks, notes, saved responses and conversations. Notes and references are private to the owner. Reopening research rechecks source rights and preserves the saved query specification; an unavailable reference can be removed. Reusable document storage and file lifecycle management follow in M7B.
 
 ## Verification
 

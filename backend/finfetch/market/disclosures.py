@@ -82,6 +82,8 @@ async def page(
     *,
     ai: bool = False,
     selected_id: UUID | None = None,
+    report_ids: set[UUID] | None = None,
+    private: bool = False,
 ) -> DisclosurePage:
     result = DisclosurePage(market=market)
     if watchlist_id is not None:
@@ -147,7 +149,7 @@ async def page(
         if not enabled(settings, source) or (ai and not source.synthetic):
             continue
         allowed = await eligibility(
-            db, settings, source, now, watchlist_id is not None, ai=ai
+            db, settings, source, now, private or watchlist_id is not None, ai=ai
         )
         state = await source_status(
             db,
@@ -166,14 +168,17 @@ async def page(
         version, retained = allowed
         dataset_id = source.scope.dataset_id
         if capability == "reports":
-            reports = await db.scalars(
-                select(ReportMetadata).where(
-                    ReportMetadata.dataset_id == dataset_id,
-                    ReportMetadata.rights_version == version,
-                    ReportMetadata.revalidated_at > retained,
-                    ReportMetadata.revalidated_at <= now,
-                )
+            statement = select(ReportMetadata).where(
+                ReportMetadata.dataset_id == dataset_id,
+                ReportMetadata.rights_version == version,
+                ReportMetadata.revalidated_at > retained,
+                ReportMetadata.revalidated_at <= now,
             )
+            if selected_id is not None:
+                statement = statement.where(ReportMetadata.id == selected_id)
+            if report_ids is not None:
+                statement = statement.where(ReportMetadata.id.in_(report_ids))
+            reports = await db.scalars(statement)
             observations: list[ReportMetadata | ScheduledEvent] = list(reports)
         else:
             newer = aliased(ScheduledEvent)

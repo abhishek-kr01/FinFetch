@@ -24,7 +24,7 @@ async def get_disclosures(
     kind: Annotated[str | None, Query(max_length=32)] = None,
     after: date | None = None,
     through: date | None = None,
-    days: Literal[14, 30, 90] = 30,
+    days: Literal["14", "30", "90"] = "30",
     cursor: UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=25)] = 15,
 ) -> DisclosurePage:
@@ -51,7 +51,7 @@ async def get_disclosures(
             kind,
             after,
             through,
-            days,
+            int(days),
             cursor,
             limit,
         )

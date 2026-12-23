@@ -160,7 +160,7 @@ export function WatchlistConfirm({
   );
 }
 
-function ConfirmForm({
+export function ConfirmForm({
   description,
   actionLabel,
   close,

@@ -191,12 +191,14 @@ export function ResponseEvidence({ data }: { data: Presentation }) {
 export function ResponseActions({
   run,
   enabled,
+  followEnabled = enabled,
   exportText,
   save,
   follow,
 }: {
   run: AiRun;
   enabled: boolean;
+  followEnabled?: boolean;
   exportText: () => Promise<string>;
   save: () => Promise<void>;
   follow: (item: Suggestion) => Promise<void>;
@@ -275,7 +277,7 @@ export function ResponseActions({
                 className="control text-start wrap-anywhere"
                 type="button"
                 key={item.question}
-                disabled={!enabled || action.busy}
+                disabled={!followEnabled || action.busy}
                 onClick={() => void action.run(() => follow(item))}
               >
                 {item.question}

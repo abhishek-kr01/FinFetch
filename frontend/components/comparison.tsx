@@ -18,7 +18,6 @@ import {
 } from "@/lib/api/comparison";
 import {
   comparisonHref,
-  comparisonMetrics,
   type ComparisonSpec,
   type Selection,
 } from "@/lib/comparison";
@@ -28,13 +27,18 @@ import { exchangeNames, exploreHref, markets, type Market } from "@/lib/market";
 export function Comparison({
   initial,
 }: {
-  initial: { market: Market; selected: Selection[]; performance: boolean };
+  initial: {
+    market: Market;
+    selected: Selection[];
+    performance: boolean;
+    metrics: ComparisonSpec["metrics"];
+  };
 }) {
   const account = useAccount(true);
   const [selected, setSelected] = useState(initial.selected);
-  const [metrics, setMetrics] = useState<ComparisonSpec["metrics"]>([
-    ...comparisonMetrics,
-  ]);
+  const [metrics, setMetrics] = useState<ComparisonSpec["metrics"]>(
+    initial.metrics,
+  );
   const [performance, setPerformance] = useState(initial.performance);
   const selectionQueries = useQueries({
     queries: selected.map(({ instrument_id, market }) => ({
@@ -71,7 +75,7 @@ export function Comparison({
     window.history.replaceState(
       null,
       "",
-      comparisonHref(market, listings, chart),
+      comparisonHref(market, listings, chart, visibleMetrics),
     );
   }
   function choose(listing: Listing, replace?: number) {
@@ -115,7 +119,7 @@ export function Comparison({
       heading="Compare companies"
       current="explore"
       searchMarket={market}
-      destination={comparisonHref(market, selected, performance)}
+      destination={comparisonHref(market, selected, performance, metrics)}
     >
       <div className="max-w-6xl min-w-0 space-y-5">
         <Link className="account-link" href={exploreHref({ market, q: "" })}>
@@ -134,7 +138,7 @@ export function Comparison({
                 <AskAi
                   context={{ kind: "comparison", spec }}
                   question="Explain the comparable annual metrics for these companies."
-                  from={comparisonHref(market, selected, performance)}
+                  from={comparisonHref(market, selected, performance, metrics)}
                 />
               )}
           </div>
@@ -156,7 +160,7 @@ export function Comparison({
               result.columns.length >= 2 &&
               result.columns.every((column) => column.listing),
             )}
-            href={comparisonHref(market, selected, performance)}
+            href={comparisonHref(market, selected, performance, metrics)}
             load={readSavedComparisons}
             persist={(title, value) =>
               account.mutate("/research/saved-comparisons", {

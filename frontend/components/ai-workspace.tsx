@@ -72,7 +72,10 @@ const starters = [
   "What does the P/E ratio measure?",
 ];
 
-export function AiWorkspace() {
+export function AiWorkspace({
+  initialConversation,
+  initialResponse,
+}: { initialConversation?: string; initialResponse?: string } = {}) {
   const account = useAccount(true);
   if (!account.data?.account?.verified)
     return (
@@ -84,25 +87,42 @@ export function AiWorkspace() {
     );
   return (
     <AppShell title="FinFetch AI" current="ai" destination="/ai">
-      <ConversationWorkspace key={account.data.session_scope ?? "guest"} />
+      <ConversationWorkspace
+        key={`${account.data.session_scope ?? "guest"}:${initialConversation ?? ""}:${initialResponse ?? ""}`}
+        initialConversation={initialConversation}
+        initialResponse={initialResponse}
+      />
     </AppShell>
   );
 }
 
-function ConversationWorkspace() {
+function ConversationWorkspace({
+  initialConversation,
+  initialResponse,
+}: {
+  initialConversation?: string;
+  initialResponse?: string;
+}) {
   const account = useAccount(true);
   const scope = account.data?.session_scope;
   const cache = useQueryClient();
   const key = ["account", "ai", scope] as const;
   const statusKey = [...key, "status"] as const;
   const historyKey = [...key, "history"] as const;
-  const [selection, setSelected] = useState<string | null>(null);
-  const [handoff, setHandoff] = useState(() => readAiHandoff(scope));
-  const [draft, setDraft] = useState(
-    () => readAiHandoff(scope)?.question ?? "",
+  const [selection, setSelected] = useState<string | null>(
+    initialConversation ?? null,
   );
-  const [research, setResearch] = useState<ResearchReference | null>(
-    () => readAiHandoff(scope)?.context ?? null,
+  const [savedHead, setSavedHead] = useState<string | null>(
+    initialResponse ?? null,
+  );
+  const [handoff, setHandoff] = useState(() =>
+    initialConversation ? null : readAiHandoff(scope),
+  );
+  const [draft, setDraft] = useState(() =>
+    initialConversation ? "" : (readAiHandoff(scope)?.question ?? ""),
+  );
+  const [research, setResearch] = useState<ResearchReference | null>(() =>
+    initialConversation ? null : (readAiHandoff(scope)?.context ?? null),
   );
   const [contextMarket, setContextMarket] = useState<"US" | "IN" | null>(null);
   const [collapsed, setCollapsed] = useState(false);
@@ -135,9 +155,9 @@ function ConversationWorkspace() {
   const selected = selection ?? activeRun?.conversation_id ?? "";
   const current = lists.data?.find((row) => row.id === selected);
   const detail = useInfiniteQuery({
-    queryKey: [...historyKey, selected],
+    queryKey: [...historyKey, selected, savedHead],
     queryFn: ({ pageParam, signal }) =>
-      readHistory(selected, pageParam, signal),
+      readHistory(selected, pageParam, signal, savedHead),
     initialPageParam: null as HistoryCursor | null,
     getNextPageParam: (last) =>
       last.next_before && last.branch
@@ -257,6 +277,7 @@ function ConversationWorkspace() {
 
   function newChat() {
     setSelected("");
+    setSavedHead(null);
     setDraft("");
     setContextMarket(null);
     setResearch(null);
@@ -269,6 +290,7 @@ function ConversationWorkspace() {
 
   function select(id: string) {
     setSelected(id);
+    setSavedHead(null);
     setDraft("");
     setContextMarket(null);
     setResearch(null);
@@ -427,7 +449,7 @@ function ConversationWorkspace() {
   }
 
   function submit() {
-    if (!enabled || busy || filesBlocked || !draft.trim()) return;
+    if (!enabled || busy || savedHead || filesBlocked || !draft.trim()) return;
     void action.run(async () => {
       const body: AskInput = {
         content: draft.trim(),
@@ -693,7 +715,8 @@ function ConversationWorkspace() {
                   key={row.id}
                   row={row}
                   live={activeRun?.response_id === row.id ? activeRun : null}
-                  mutable={enabled && !busy}
+                  mutable={enabled && !busy && !savedHead}
+                  responseEnabled={enabled && !busy}
                   onEdit={(content) => edit(row, content)}
                   onRegenerate={() => regenerate(row)}
                   onRemoveFile={removeFile}
@@ -802,7 +825,32 @@ function ConversationWorkspace() {
               </button>
             </div>
           )}
+          {savedHead && (
+            <div className="panel p-3 space-y-2">
+              <p className="secondary-text text-sm">
+                Viewing a saved response in its original conversation branch.
+              </p>
+              <button
+                type="button"
+                className="control"
+                onClick={() => {
+                  setSavedHead(null);
+                  window.history.replaceState(
+                    null,
+                    "",
+                    `/ai?${new URLSearchParams({ conversation: selected })}`,
+                  );
+                }}
+              >
+                Resume latest conversation
+              </button>
+              <Link className="account-link ml-2" href="/library">
+                Back to Library
+              </Link>
+            </div>
+          )}
           <form
+            hidden={Boolean(savedHead)}
             className="space-y-2 mt-auto min-w-0"
             onSubmit={(event) => {
               event.preventDefault();
@@ -1273,6 +1321,7 @@ function MessageCard({
   row,
   live,
   mutable,
+  responseEnabled,
   onEdit,
   onRegenerate,
   onRemoveFile,
@@ -1284,6 +1333,7 @@ function MessageCard({
   row: AiMessage;
   live: AiRun | null | undefined;
   mutable: boolean;
+  responseEnabled: boolean;
   onEdit: (text: string) => Promise<void>;
   onRegenerate: () => void;
   onRemoveFile: (id: string) => Promise<void>;
@@ -1392,7 +1442,8 @@ function MessageCard({
         (result.presentation || result.saved || result.can_save) && (
           <ResponseActions
             run={result}
-            enabled={mutable}
+            enabled={responseEnabled}
+            followEnabled={mutable}
             exportText={() => exportText(result.id)}
             save={() => save(result.id, Boolean(result.saved))}
             follow={follow}

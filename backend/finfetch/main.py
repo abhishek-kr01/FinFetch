@@ -16,6 +16,7 @@ from finfetch.identity.fixtures import Fixtures
 from finfetch.identity.routes import router as identity
 from finfetch.identity.security import Passwords
 from finfetch.identity.service import IdentityError
+from finfetch.library.routes import router as library
 from finfetch.market.alert_routes import router as alerts
 from finfetch.market.disclosure_routes import router as disclosures
 from finfetch.market.news_routes import router as news
@@ -70,6 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(disclosures, prefix="/api/v1")
     app.include_router(alerts, prefix="/api/v1")
     app.include_router(ai, prefix="/api/v1")
+    app.include_router(library, prefix="/api/v1")
     register_calculators(app)
     app.include_router(root_health, include_in_schema=False)
     return app

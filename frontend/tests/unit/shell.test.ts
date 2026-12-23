@@ -25,7 +25,7 @@ test("the signed-in shell accepts an account from its caller and preserves navig
   ).toEqual(labels);
   expect(
     Array.from(nav.matchAll(/<a\b[^>]*href="([^"]+)"/g), (link) => link[1]),
-  ).toEqual(["/", "/explore", "/watchlists", "/news", "/ai"]);
+  ).toEqual(["/", "/explore", "/watchlists", "/news", "/library", "/ai"]);
   expect(html).toContain("Researcher · Account");
   expect(html).not.toContain("Sign in");
 });

@@ -39,6 +39,7 @@ export function comparisonHref(
   market: Market,
   selected: Selection[] = [],
   performance = false,
+  metrics: ComparisonMetric[] = [...comparisonMetrics],
 ) {
   const params = new URLSearchParams({ market });
   if (selected.length)
@@ -47,6 +48,8 @@ export function comparisonHref(
       selected.map((item) => `${item.market}:${item.instrument_id}`).join(","),
     );
   if (performance) params.set("performance", "1");
+  if (metrics.join(",") !== comparisonMetrics.join(","))
+    params.set("metrics", metrics.join(","));
   return `/compare?${params}`;
 }
 
@@ -54,6 +57,7 @@ export function readComparison(
   market: string | null,
   listings: string | null,
   performance: string | null,
+  metrics: string | null = null,
 ) {
   const selected: Selection[] = [];
   if (listings && listings.length <= 220) {
@@ -74,9 +78,18 @@ export function readComparison(
         selected.push(value.data);
     }
   }
+  const parsed = z
+    .array(comparisonMetric)
+    .min(1)
+    .max(7)
+    .safeParse(metrics?.split(","));
   return {
     market: readMarket(market),
     selected,
     performance: performance === "1",
+    metrics:
+      parsed.success && new Set(parsed.data).size === parsed.data.length
+        ? parsed.data
+        : [...comparisonMetrics],
   };
 }

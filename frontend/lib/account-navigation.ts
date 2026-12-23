@@ -33,8 +33,14 @@ export function accountDestination(value: string | null): string {
       params.get("market"),
       params.get("listings"),
       params.get("performance"),
+      params.get("metrics"),
     );
-    return comparisonHref(parsed.market, parsed.selected, parsed.performance);
+    return comparisonHref(
+      parsed.market,
+      parsed.selected,
+      parsed.performance,
+      parsed.metrics,
+    );
   }
   if (value?.startsWith("/explore/screener?") && value.length < 1600) {
     const params = new URLSearchParams(

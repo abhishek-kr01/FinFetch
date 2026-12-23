@@ -227,8 +227,13 @@ export async function readHistory(
   id: string,
   cursor?: HistoryCursor | null,
   signal?: AbortSignal,
+  head?: string | null,
 ) {
-  const query = cursor ? `?${new URLSearchParams(cursor)}` : "";
+  const query = cursor
+    ? `?${new URLSearchParams(cursor)}`
+    : head
+      ? `?${new URLSearchParams({ branch: uuid.parse(head) })}`
+      : "";
   const result = await request(path(id) + query, history, 200, { signal });
   if (
     result.conversation.id !== id ||

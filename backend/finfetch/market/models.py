@@ -37,6 +37,9 @@ class SavedScreenRecord(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
 
 
 class SavedComparisonRecord(Base):
@@ -53,6 +56,9 @@ class SavedComparisonRecord(Base):
     spec: Mapped[dict[str, object]] = mapped_column(JSONB)
     version: Mapped[int] = mapped_column(server_default="1")
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
 
@@ -342,9 +348,8 @@ class NewsBookmark(Base):
     owner_id: Mapped[UUID] = mapped_column(
         ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True
     )
-    news_id: Mapped[UUID] = mapped_column(
-        ForeignKey("news.id", ondelete="CASCADE"), primary_key=True
-    )
+    # Keep the opaque saved reference when its licensed source content expires.
+    news_id: Mapped[UUID] = mapped_column(primary_key=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

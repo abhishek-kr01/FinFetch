@@ -3,12 +3,18 @@
 import Link from "next/link";
 import { AskAi } from "@/components/ask-ai";
 import { useState } from "react";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { AppShell } from "@/components/app-shell";
 import { NewsSections } from "@/components/news-sections";
 import { MarketSelector } from "@/components/market-selector";
 import { PageState } from "@/components/page-state";
 import { useAccount } from "@/components/account/provider";
+import { Feedback, useAction } from "@/components/account/controls";
+import { readReportBookmarks, writeReportBookmark } from "@/lib/api/library";
 import { readCatalog, readListing } from "@/lib/api/catalog";
 import { readWatchlists } from "@/lib/api/watchlists";
 import {
@@ -543,6 +549,7 @@ function DisclosureRow({ row }: { row: Disclosure }) {
         </div>
       )}
       <div className="flex flex-wrap gap-2">
+        {isReport && <ReportSave id={row.id} />}
         {row.mode === "synthetic" && (
           <AskAi
             context={{
@@ -583,5 +590,52 @@ function DisclosureRow({ row }: { row: Disclosure }) {
         Checked {formatStamp(row.revalidated_at, "UTC")} UTC
       </p>
     </article>
+  );
+}
+
+function ReportSave({ id }: { id: string }) {
+  const account = useAccount(true);
+  const scope = account.data?.session_scope;
+  const cache = useQueryClient();
+  const key = ["account", "library", scope, "report-bookmarks"] as const;
+  const enabled = Boolean(
+    scope && account.data?.account?.verified && account.data.fixtures,
+  );
+  const list = useQuery({
+    queryKey: key,
+    queryFn: ({ signal }) => readReportBookmarks(signal),
+    enabled,
+    gcTime: 0,
+  });
+  const [feedback, setFeedback] = useState("");
+  const action = useAction();
+  if (!enabled) return null;
+  const saved = Boolean(list.data?.includes(id));
+  return (
+    <div className="space-y-2">
+      <button
+        type="button"
+        className="control"
+        aria-pressed={saved}
+        disabled={action.busy || !list.isSuccess || list.isFetching}
+        onClick={() =>
+          void action.run(async () => {
+            if (!account.data?.csrf) return;
+            await writeReportBookmark(account.data.csrf, id, !saved);
+            await cache.invalidateQueries({
+              queryKey: ["account", "library", scope],
+            });
+            setFeedback(saved ? "Removed from Library." : "Saved to Library.");
+          })
+        }
+      >
+        {saved ? "Saved" : "Save to Library"}
+      </button>
+      <Feedback>{feedback}</Feedback>
+      <Feedback error>
+        {action.error ||
+          (list.isError ? "Could not load saved report status." : "")}
+      </Feedback>
+    </div>
   );
 }
