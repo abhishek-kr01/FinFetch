@@ -7,12 +7,15 @@ import { resolve } from "node:path";
 const setup = `
 import asyncio
 import sys
+from datetime import date, timedelta
 from uuid import uuid4
 from sqlalchemy import select
 from finfetch.admin.access import enabled
 from finfetch.admin.accounts import grant_local_role
 from finfetch.db import Database, Job
 from finfetch.identity.models import Account, PURGE_KIND
+from finfetch.market.fixtures import dataset_id
+from finfetch.market.ingestion import CatalogRequest, enqueue
 from finfetch.settings import Settings
 
 async def main():
@@ -28,6 +31,12 @@ async def main():
             await grant_local_role(db, account, uuid4().hex, grant=True)
             db.add(Job(job_key=uuid4().hex, kind=PURGE_KIND, payload={},
                        state="failed", failure_code="attempts_exhausted", attempts=3))
+            day = date(2001, 1, 1) + timedelta(days=uuid4().int % 7000)
+            request = CatalogRequest(dataset_id=dataset_id("US"), market="US", start=day, through=day)
+            if not await enqueue(db, settings, request):
+                raise SystemExit("Could not seed a unique catalog job")
+            job = await db.get(Job, request.job_key)
+            job.state, job.failure_code, job.attempts = "failed", "provider_timeout", 5
     finally:
         await database.close()
 
@@ -257,6 +266,78 @@ test("local admin verifies roles, audited actions and responsive accessibility",
     ).toBeVisible();
     await expect(
       page.getByText("Dataset enabled", { exact: true }).first(),
+    ).toBeVisible();
+
+    await nav.getByRole("button", { name: "Data", exact: true }).click();
+    await page
+      .getByRole("button", {
+        name: "Edit limits for Synthetic FinFetch catalog",
+      })
+      .click();
+    const quota = page.getByRole("dialog", { name: "Provider request limits" });
+    await quota.getByLabel("Requests per minute").fill("2");
+    await quota.getByLabel("Requests per day").fill("5");
+    await quota.getByLabel("Reason").selectOption("quota_review");
+    await axe(page);
+    await quota.getByRole("button", { name: "Apply limits" }).click();
+    await expect(page.getByText("Provider quota updated.")).toBeVisible();
+    await expect(
+      page.getByText(/Shared request budget \d+\/2 this minute, \d+\/5 today/),
+    ).toBeVisible();
+    await page
+      .getByRole("button", {
+        name: "Edit limits for Synthetic FinFetch catalog",
+      })
+      .click();
+    await quota.getByLabel("Requests per minute").fill("");
+    await quota.getByLabel("Requests per day").fill("");
+    await quota.getByLabel("Reason").selectOption("quota_review");
+    await quota.getByRole("button", { name: "Apply limits" }).click();
+    await expect(
+      page.getByText(
+        /Shared request budget \d+\/10 this minute, \d+\/50 today/,
+      ),
+    ).toBeVisible();
+
+    await page
+      .getByRole("button", { name: "Suspend Synthetic FinFetch catalog" })
+      .click();
+    const suspended = page.getByRole("dialog", { name: "Suspend provider" });
+    await suspended.getByLabel("Reason").selectOption("provider_outage");
+    await suspended.getByRole("button", { name: "Suspend provider" }).click();
+    await expect(page.getByText("Provider suspended.")).toBeVisible();
+    await page
+      .getByRole("button", { name: "Resume Synthetic FinFetch catalog" })
+      .click();
+    const resumed = page.getByRole("dialog", { name: "Resume provider" });
+    await resumed.getByLabel("Reason").selectOption("rights_reviewed");
+    await resumed.getByRole("button", { name: "Resume provider" }).click();
+    await expect(page.getByText("Provider resumed.")).toBeVisible();
+
+    await nav.getByRole("button", { name: "Jobs", exact: true }).click();
+    await page.getByLabel("Job status").selectOption("failed");
+    await page
+      .getByRole("button", { name: "Details for catalog ingestion" })
+      .first()
+      .click();
+    await job.getByRole("button", { name: "Retry job" }).click();
+    const retry = page.getByRole("dialog", { name: "Retry failed job" });
+    await retry.getByLabel("Reason").selectOption("recovery_review");
+    await retry.getByRole("button", { name: "Queue retry" }).click();
+    await expect(page.getByText("Job retry queued.")).toBeVisible();
+
+    await page.getByRole("button", { name: "Schedule cleanup" }).click();
+    const cleanup = page.getByRole("dialog", { name: "Schedule cleanup" });
+    await cleanup.getByLabel("Reason").selectOption("retention_cleanup");
+    await cleanup.getByRole("button", { name: "Queue cleanup" }).click();
+    await expect(
+      page.getByText(
+        /Cleanup queued for the local worker|Cleanup is already queued/,
+      ),
+    ).toBeVisible();
+    await page.getByLabel("Job status").selectOption("pending");
+    await expect(
+      page.getByRole("button", { name: "Details for operational cleanup" }),
     ).toBeVisible();
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();

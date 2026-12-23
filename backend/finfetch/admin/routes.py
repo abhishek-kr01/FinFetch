@@ -2,10 +2,10 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import func, select
 
-from finfetch.admin import accounts, data, operations
+from finfetch.admin import accounts, cleanup, data, operations, recovery
 from finfetch.admin.access import Operator, require_enabled
 from finfetch.admin.models import FeedbackEntry
 from finfetch.identity.security import now
@@ -44,6 +44,39 @@ class DatasetChange(BaseModel):
 class ProductFeedback(BaseModel):
     model_config = ConfigDict(extra="forbid")
     category: operations.FeedbackCategory
+
+
+class ProviderChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+    previous: bool
+    reason: Literal["provider_outage", "rights_reviewed"]
+
+    @model_validator(mode="after")
+    def matching_reason(self) -> "ProviderChange":
+        if self.enabled != (self.reason == "rights_reviewed"):
+            raise ValueError("Reason must match provider change.")
+        return self
+
+
+class QuotaChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    minute: int | None = Field(ge=1, le=10_000)
+    day: int | None = Field(ge=1, le=10_000)
+    previous_minute: int | None = Field(ge=1, le=10_000)
+    previous_day: int | None = Field(ge=1, le=10_000)
+    reason: Literal["quota_review"]
+
+
+class JobRetry(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    attempts: int = Field(ge=0, le=100)
+    reason: Literal["recovery_review"]
+
+
+class CleanupSchedule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: Literal["retention_cleanup"]
 
 
 @router.get("/admin/access")
@@ -123,6 +156,67 @@ async def jobs(
 ) -> operations.JobPage:
     db, _ = operator
     return await operations.jobs(db, now(), state, offset, limit)
+
+
+@router.patch("/admin/providers/{provider}", status_code=204)
+async def change_provider(
+    request: Request, operator: Operator, provider: str, body: ProviderChange
+) -> Response:
+    db, actor = operator
+    await recovery.suspend_provider(
+        db,
+        config(request),
+        actor,
+        provider,
+        body.enabled,
+        body.previous,
+        body.reason,
+        request.state.request_id,
+    )
+    return Response(status_code=204)
+
+
+@router.patch("/admin/providers/{provider}/quota", status_code=204)
+async def change_quota(
+    request: Request, operator: Operator, provider: str, body: QuotaChange
+) -> Response:
+    db, actor = operator
+    await recovery.change_budget(
+        db,
+        actor,
+        provider,
+        body.minute,
+        body.day,
+        body.previous_minute,
+        body.previous_day,
+        request.state.request_id,
+    )
+    return Response(status_code=204)
+
+
+@router.post("/admin/jobs/{job_id}/retry")
+async def retry(
+    request: Request, operator: Operator, job_id: UUID, body: JobRetry
+) -> dict[str, bool]:
+    db, actor = operator
+    return {
+        "queued": await recovery.retry_job(
+            db,
+            config(request),
+            actor,
+            job_id,
+            body.attempts,
+            request.state.request_id,
+        )
+    }
+
+
+@router.post("/admin/cleanup")
+async def schedule_cleanup(
+    request: Request, operator: Operator, body: CleanupSchedule
+) -> dict[str, bool]:
+    db, actor = operator
+    return {"queued": await cleanup.schedule(db, actor, request.state.request_id)}
 
 
 @router.post("/feedback", status_code=204)

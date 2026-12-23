@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from finfetch.admin.accounts import record
 from finfetch.identity.service import IdentityError
 from finfetch.market import alerts, financial_tables
-from finfetch.market.budget import RequestLimits
+from finfetch.market.budget import RequestLimits, effective_limits
 from finfetch.market.contracts import CatalogScope, MarketCode, Operation, Right
 from finfetch.market.financial_fixtures import financial_dataset_id
 from finfetch.market.financial_store import CAPABILITY
@@ -103,6 +103,10 @@ class Budget(BaseModel):
     day_used: int
     day_limit: int
     next_at: datetime | None
+    maximum_minute: int
+    maximum_day: int
+    minute_override: int | None = None
+    day_override: int | None = None
 
 
 class ProviderRow(BaseModel):
@@ -110,6 +114,8 @@ class ProviderRow(BaseModel):
     name: str
     enabled: bool
     budget: Budget | None
+    can_suspend: bool = False
+    can_resume: bool = False
 
 
 class DatasetRow(BaseModel):
@@ -163,6 +169,7 @@ async def grants_for(
     policy: Policy,
     *,
     lock: bool = False,
+    candidate_provider: bool = False,
 ) -> dict[Operation, Right]:
     if policy.feed == "synthetic" and not settings.research_fixtures:
         return {}
@@ -180,18 +187,17 @@ async def grants_for(
                 feed_scope=policy.feed,
                 lock=lock,
                 candidate_enablement=True,
+                candidate_provider_enablement=candidate_provider,
             )
         except CatalogUnavailable:
             return {}
     return result
 
 
-def provider_budget(
-    provider: str, counters: ProviderBudget | None, at: datetime
-) -> Budget | None:
+def provider_limits(provider: str) -> RequestLimits | None:
     # SEC's filings and fundamentals workers share a counter with different limits.
     # Display the lower application budget, without implying an upstream quota.
-    limits: RequestLimits | None = (
+    return (
         SYNTHETIC_LIMITS
         if provider == SyntheticCatalog.key
         else RequestLimits(
@@ -203,8 +209,15 @@ def provider_budget(
         if any(source.provider == provider for source in SOURCES)
         else None
     )
-    if limits is None:
+
+
+def provider_budget(
+    provider: str, counters: ProviderBudget | None, at: datetime
+) -> Budget | None:
+    maximum = provider_limits(provider)
+    if maximum is None:
         return None
+    limits = effective_limits(maximum, counters)
     minute = at.astimezone(UTC).replace(second=0, microsecond=0)
     day = minute.replace(hour=0, minute=0)
     minute_used = (
@@ -224,6 +237,10 @@ def provider_budget(
         day_used=day_used,
         day_limit=limits.per_day,
         next_at=max(deadlines, default=None),
+        maximum_minute=maximum.per_minute,
+        maximum_day=maximum.per_day,
+        minute_override=counters.minute_override if counters else None,
+        day_override=counters.day_override if counters else None,
     )
 
 
@@ -245,12 +262,15 @@ async def view(
     for dataset, provider, counters in candidates[:limit]:
         policy = policy_for(dataset)
         budget = provider_budget(provider.key, counters, at) if policy else None
-        if provider.key not in providers or policy is not None:
+        if provider.key not in providers or (
+            policy is not None and providers[provider.key].budget is None
+        ):
             providers[provider.key] = ProviderRow(
                 key=provider.key,
                 name=provider.name,
                 enabled=provider.enabled,
                 budget=budget,
+                can_suspend=bool(policy and provider.enabled),
             )
         row = DatasetRow(
             id=dataset.id,
@@ -270,6 +290,14 @@ async def view(
             continue
         row.mode = "fixture" if policy.feed == "synthetic" else "pilot"
         grants = await grants_for(db, settings, dataset, policy)
+        if (
+            not provider.enabled
+            and dataset.enabled
+            and not providers[provider.key].can_resume
+        ):
+            providers[provider.key].can_resume = bool(
+                await grants_for(db, settings, dataset, policy, candidate_provider=True)
+            )
         row.required_operations = list(policy.operations)
         row.rights_verified = bool(grants)
         row.can_toggle = dataset.enabled or bool(grants)

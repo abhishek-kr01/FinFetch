@@ -16,6 +16,8 @@ import {
 import { PageState } from "@/components/page-state";
 import {
   changeAdminDataset,
+  changeAdminProvider,
+  changeAdminQuota,
   jobStates,
   pageSize,
   readAdminAccount,
@@ -24,8 +26,11 @@ import {
   readAdminJobs,
   readAdminOverview,
   revokeAdminSessions,
+  retryAdminJob,
+  scheduleAdminCleanup,
   type AdminAccount,
   type AdminDataset,
+  type AdminProvider,
   type JobState,
 } from "@/lib/api/admin";
 
@@ -37,6 +42,10 @@ const reasonLabels = {
   rights_reviewed: "Source rights reviewed",
   data_quality: "Data quality",
   operational_review: "Operational review",
+  provider_outage: "Provider outage or access concern",
+  quota_review: "Free request budget review",
+  recovery_review: "Failure reviewed",
+  retention_cleanup: "Scheduled retention cleanup",
 } as const;
 type Reason = keyof typeof reasonLabels;
 const actionLabels: Record<string, string> = {
@@ -45,6 +54,11 @@ const actionLabels: Record<string, string> = {
   revoke_sessions: "Sessions revoked",
   enable_dataset: "Dataset enabled",
   disable_dataset: "Dataset disabled",
+  suspend_provider: "Provider suspended",
+  resume_provider: "Provider resumed",
+  change_quota: "Provider quota updated",
+  retry_job: "Job retry queued",
+  schedule_cleanup: "Cleanup queued",
 };
 const knownStates: Record<string, string> = {
   pending: "Pending",
@@ -149,12 +163,14 @@ function Confirmation({
   submit,
   close,
   confirm,
+  fields,
 }: {
   children: ReactNode;
   reasons: readonly Reason[];
   submit: string;
   close: () => void;
   confirm: (reason: Reason) => Promise<void>;
+  fields?: ReactNode;
 }) {
   const action = useAction();
   const [reason, setReason] = useState("");
@@ -172,6 +188,7 @@ function Confirmation({
       }}
     >
       <p className="secondary-text">{children}</p>
+      {fields}
       <label className="block space-y-1 text-sm font-medium">
         <span>Reason</span>
         <select
@@ -560,6 +577,129 @@ function DatasetAction({
   );
 }
 
+function QuotaForm({
+  provider,
+  csrf,
+  close,
+  done,
+}: {
+  provider: AdminProvider;
+  csrf: string;
+  close: () => void;
+  done: (message: string) => void;
+}) {
+  const budget = provider.budget;
+  const [minute, setMinute] = useState(
+    budget?.minute_override?.toString() ?? "",
+  );
+  const [day, setDay] = useState(budget?.day_override?.toString() ?? "");
+  if (!budget) return null;
+  return (
+    <Confirmation
+      close={close}
+      reasons={["quota_review"]}
+      submit="Apply limits"
+      fields={
+        <div className="space-y-3">
+          <Field
+            label="Requests per minute"
+            type="number"
+            min={1}
+            max={budget.maximum_minute}
+            step={1}
+            placeholder={String(budget.maximum_minute)}
+            value={minute}
+            onChange={(event) => setMinute(event.target.value)}
+          />
+          <Field
+            label="Requests per day"
+            type="number"
+            min={1}
+            max={budget.maximum_day}
+            step={1}
+            placeholder={String(budget.maximum_day)}
+            value={day}
+            onChange={(event) => setDay(event.target.value)}
+          />
+        </div>
+      }
+      confirm={async () => {
+        await changeAdminQuota(
+          provider,
+          csrf,
+          minute ? Number(minute) : null,
+          day ? Number(day) : null,
+        );
+        done("Provider quota updated.");
+      }}
+    >
+      Set lower limits within the existing free request budget. Leave a field
+      blank to restore its default. Used requests and cooldowns are preserved.
+    </Confirmation>
+  );
+}
+
+function ProviderActions({
+  provider,
+  csrf,
+  done,
+}: {
+  provider: AdminProvider;
+  csrf: string;
+  done: (message: string) => void;
+}) {
+  const verb = provider.enabled ? "Suspend" : "Resume";
+  return (
+    <div className="flex flex-wrap gap-2">
+      {(provider.can_suspend || provider.can_resume) && (
+        <Dialog
+          title={verb + " provider"}
+          trigger={verb}
+          triggerLabel={verb + " " + provider.name}
+        >
+          {(close) => (
+            <Confirmation
+              close={close}
+              reasons={
+                provider.enabled ? ["provider_outage"] : ["rights_reviewed"]
+              }
+              submit={verb + " provider"}
+              confirm={async (reason) => {
+                await changeAdminProvider(provider, csrf, reason);
+                done(
+                  provider.enabled
+                    ? "Provider suspended."
+                    : "Provider resumed.",
+                );
+              }}
+            >
+              {provider.enabled
+                ? "Suspend this provider and withhold its data. In-flight work must recheck permissions before storage."
+                : "Resume only currently qualified, configured data. Existing permissions and cooldowns still apply."}
+            </Confirmation>
+          )}
+        </Dialog>
+      )}
+      {provider.budget && (
+        <Dialog
+          title="Provider request limits"
+          trigger="Edit limits"
+          triggerLabel={"Edit limits for " + provider.name}
+        >
+          {(close) => (
+            <QuotaForm
+              provider={provider}
+              csrf={csrf}
+              close={close}
+              done={done}
+            />
+          )}
+        </Dialog>
+      )}
+    </div>
+  );
+}
+
 export function AdminData({ scope, csrf }: AdminProps) {
   const [offset, setOffset] = useState(0);
   const [notice, setNotice] = useState("");
@@ -577,30 +717,43 @@ export function AdminData({ scope, csrf }: AdminProps) {
               <h2 className="font-semibold">Providers</h2>
               {providers.length ? (
                 <ul className="grid gap-3 sm:grid-cols-2">
-                  {providers.map(({ key, name, enabled, budget }) => (
-                    <li key={key} className={panel}>
-                      <p className="font-medium">{name}</p>
-                      <p className="secondary-text text-sm">
-                        {enabled ? "Configured on" : "Configured off"}
-                      </p>
-                      <p className="text-sm">
-                        {budget ? (
-                          <>
-                            Shared request budget {budget.minute_used}/
-                            {budget.minute_limit} this minute, {budget.day_used}
-                            /{budget.day_limit} today (UTC)
-                          </>
-                        ) : (
-                          "Request budget unavailable"
-                        )}
-                      </p>
-                      {budget?.next_at && (
+                  {providers.map((provider) => {
+                    const { key, name, enabled, budget } = provider;
+                    return (
+                      <li key={key} className={panel}>
+                        <p className="font-medium">{name}</p>
                         <p className="secondary-text text-sm">
-                          Next eligible <Time value={budget.next_at} />
+                          {enabled ? "Configured on" : "Configured off"}
                         </p>
-                      )}
-                    </li>
-                  ))}
+                        <p className="text-sm">
+                          {budget ? (
+                            <>
+                              Shared request budget {budget.minute_used}/
+                              {budget.minute_limit} this minute,{" "}
+                              {budget.day_used}/{budget.day_limit} today (UTC)
+                            </>
+                          ) : (
+                            "Request budget unavailable"
+                          )}
+                        </p>
+                        {budget?.next_at && (
+                          <p className="secondary-text text-sm">
+                            Next eligible <Time value={budget.next_at} />
+                          </p>
+                        )}
+                        <ProviderActions
+                          provider={provider}
+                          csrf={csrf}
+                          done={(message) => {
+                            setNotice(message);
+                            void cache.invalidateQueries({
+                              queryKey: ["account", "admin", scope],
+                            });
+                          }}
+                        />
+                      </li>
+                    );
+                  })}
                 </ul>
               ) : (
                 <PageState>No providers on this page.</PageState>
@@ -700,14 +853,21 @@ export function AdminData({ scope, csrf }: AdminProps) {
   );
 }
 
-export function AdminJobs({ scope }: AdminProps) {
+export function AdminJobs({ scope, csrf }: AdminProps) {
   const [state, setState] = useState<JobState | "">("");
   const [offset, setOffset] = useState(0);
+  const [notice, setNotice] = useState("");
+  const cache = useQueryClient();
+  function done(message: string) {
+    setNotice(message);
+    void cache.invalidateQueries({ queryKey: ["account", "admin", scope] });
+  }
   const query = useAdminQuery(scope, ["jobs", state, offset], (signal) =>
     readAdminJobs(state, offset, signal),
   );
   return (
     <>
+      <Feedback>{notice}</Feedback>
       <div className="flex flex-wrap items-end gap-2">
         <label className="block space-y-1 text-sm font-medium">
           <span>Job status</span>
@@ -736,15 +896,36 @@ export function AdminJobs({ scope }: AdminProps) {
         >
           Refresh jobs
         </button>
+        <Dialog title="Schedule cleanup" trigger="Schedule cleanup">
+          {(close) => (
+            <Confirmation
+              close={close}
+              reasons={["retention_cleanup"]}
+              submit="Queue cleanup"
+              confirm={async () => {
+                const result = await scheduleAdminCleanup(csrf);
+                done(
+                  result.queued
+                    ? "Cleanup queued for the local worker."
+                    : "Cleanup is already queued or scheduled this hour.",
+                );
+              }}
+            >
+              Queue one bounded batch of confirmed account deletions, expired
+              chat files and expired source metadata. The local worker processes
+              the batch.
+            </Confirmation>
+          )}
+        </Dialog>
       </div>
       <Read query={query}>
         {({ items, total }) => (
           <>
             {items.length ? (
               <ul className="panel divide-y divide-[var(--divider)]">
-                {items.map((item, index) => (
+                {items.map((item) => (
                   <li
-                    key={index}
+                    key={item.id}
                     className="grid gap-2 p-3 text-sm sm:grid-cols-[minmax(0,1fr)_9rem_auto] sm:items-center sm:p-4"
                   >
                     <div>
@@ -793,6 +974,12 @@ export function AdminJobs({ scope }: AdminProps) {
                                 </dt>
                                 <dd>{item.attempts}</dd>
                               </div>
+                              <div>
+                                <dt className="secondary-text">
+                                  Manual retries used
+                                </dt>
+                                <dd>{item.manual_retries} of 1</dd>
+                              </div>
                               {item.next_at && (
                                 <div>
                                   <dt className="secondary-text">
@@ -812,6 +999,37 @@ export function AdminJobs({ scope }: AdminProps) {
                                 </div>
                               )}
                             </dl>
+                            {item.can_retry && (
+                              <Dialog
+                                title="Retry failed job"
+                                trigger="Retry job"
+                              >
+                                {(closeConfirm) => (
+                                  <Confirmation
+                                    close={closeConfirm}
+                                    reasons={["recovery_review"]}
+                                    submit="Queue retry"
+                                    confirm={async () => {
+                                      const result = await retryAdminJob(
+                                        item,
+                                        csrf,
+                                      );
+                                      closeConfirm();
+                                      close();
+                                      done(
+                                        result.queued
+                                          ? "Job retry queued."
+                                          : "Manual retry already used.",
+                                      );
+                                    }}
+                                  >
+                                    Queue one new bounded retry cycle. Current
+                                    rights, job validity, request budgets and
+                                    cooldowns still apply.
+                                  </Confirmation>
+                                )}
+                              </Dialog>
+                            )}
                             <button
                               className="control"
                               type="button"

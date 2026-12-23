@@ -397,12 +397,13 @@ async def run_source[T](
         if job.payload.get("dataset_id") != str(source.scope.dataset_id):
             release(job, "failed", "invalid_news_job")
             return "failed"
-        if (
-            job.payload_version != 1
-            or job.attempts >= MAX_ATTEMPTS
-            or not job.job_key.startswith(f"{kind}:{source.scope.dataset_id}:")
+        if job.payload_version != 1 or not job.job_key.startswith(
+            f"{kind}:{source.scope.dataset_id}:"
         ):
             release(job, "failed", "invalid_news_job")
+            return "failed"
+        if job.attempts >= MAX_ATTEMPTS:
+            release(job, "failed", "attempts_exhausted")
             return "failed"
         try:
             rights = await grants(
@@ -410,6 +411,7 @@ async def run_source[T](
                 settings,
                 source,
                 (Operation.FETCH, Operation.STORE, Operation.CACHE),
+                lock=True,
             )
             version = rights[0].version
             if job.payload.get("rights_version") != version:

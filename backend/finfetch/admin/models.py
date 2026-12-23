@@ -1,7 +1,8 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, ForeignKey, Index, String
+from sqlalchemy import DateTime, ForeignKey, Index, String, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from finfetch.db import Base
@@ -19,6 +20,9 @@ class AuditEvent(Base):
     target_kind: Mapped[str] = mapped_column(String(16))
     target_id: Mapped[UUID]
     reason: Mapped[str] = mapped_column(String(32))
+    change: Mapped[dict[str, int | bool | None]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb")
+    )
     request_id: Mapped[str] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 

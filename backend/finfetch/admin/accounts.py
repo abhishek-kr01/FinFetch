@@ -39,6 +39,7 @@ def record(
     target: UUID,
     reason: str,
     request_id: str,
+    change: dict[str, int | bool | None] | None = None,
 ) -> None:
     db.add(
         AuditEvent(
@@ -47,6 +48,7 @@ def record(
             target_kind=kind,
             target_id=target,
             reason=reason,
+            change=change or {},
             request_id=request_id,
             created_at=now(),
         )

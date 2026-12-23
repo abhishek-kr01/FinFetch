@@ -13,15 +13,30 @@ from test_comparison import settings as settings
 from test_identity import ORIGIN, address, csrf, login, send, verified_account
 
 from finfetch.admin.access import enabled
+from finfetch.admin.cleanup import run_one as run_cleanup
 from finfetch.admin.models import AuditEvent, FeedbackEntry
 from finfetch.admin.provision import provision
+from finfetch.admin.recovery import CLEANUP_KIND, provider_ref
+from finfetch.ai.models import Attachment, Conversation
 from finfetch.db import Database, Job
 from finfetch.identity.models import PURGE_KIND, Account
-from finfetch.identity.service import IdentityError
+from finfetch.identity.service import IdentityError, queue_deletion
 from finfetch.main import create_app
+from finfetch.market.budget import locked_budget, reserve_request
 from finfetch.market.contracts import CatalogScope, Operation
 from finfetch.market.fixtures import SyntheticCatalog, dataset_id
-from finfetch.market.models import Dataset, DatasetRight, Provider
+from finfetch.market.ingestion import (
+    KIND,
+    SYNTHETIC_LIMITS,
+    CatalogRequest,
+    claim,
+    database_time,
+    enqueue,
+    owned_job,
+    prepare_request,
+    release,
+)
+from finfetch.market.models import Dataset, DatasetRight, Provider, ProviderBudget
 from finfetch.market.service import CatalogUnavailable, require_catalog_right
 from finfetch.market.worker import seed_synthetic_catalog
 from finfetch.settings import Settings
@@ -300,13 +315,17 @@ def test_admin_rights_jobs_and_feedback(
             )
             assert email not in str(overview)
             jobs = client.get(ADMIN + "/jobs?state=running&limit=1").json()
-            assert jobs["items"][0] == {
+            item = jobs["items"][0]
+            assert UUID(item.pop("id"))
+            assert item == {
                 "kind": PURGE_KIND,
                 "state": "running",
                 "attempts": 2,
                 "next_at": None,
                 "lease_expired": True,
                 "reason": "Other recorded failure",
+                "manual_retries": 0,
+                "can_retry": False,
             }
             assert job_key not in str(jobs) and "non-projected-private" not in str(jobs)
 
@@ -383,4 +402,365 @@ def test_admin_rights_jobs_and_feedback(
             assert login(client, email).status_code == 200
             assert client.get(ADMIN + "/jobs").status_code == 403
     finally:
+        asyncio.run(restore())
+
+
+@pytest.mark.integration
+def test_provider_recovery_and_lease_retry(settings: Settings) -> None:
+    local = settings.model_copy(update={"admin_fixtures": True})
+    key = SyntheticCatalog.key
+    path = f"/admin/providers/{key}"
+    request = CatalogRequest(
+        dataset_id=dataset_id("US"),
+        market="US",
+        start=datetime.now(UTC).date(),
+        through=datetime.now(UTC).date(),
+    )
+    unknown = "fixture-permanent-" + uuid4().hex
+    ready = datetime.now(UTC) + timedelta(minutes=5)
+
+    async def seed() -> tuple[bool, list[UUID], UUID, UUID]:
+        async with session(local) as db:
+            new_provider = await db.get(Provider, key) is None
+            new_datasets = [
+                id_
+                for id_ in (dataset_id("US"), dataset_id("IN"))
+                if await db.get(Dataset, id_) is None
+            ]
+            await seed_synthetic_catalog(db)
+            assert await enqueue(db, local, request)
+            job = await db.get(Job, request.job_key)
+            assert job
+            job.state, job.attempts, job.failure_code = "failed", 5, "provider_timeout"
+            job.lease_token = uuid4()
+            other = Job(
+                job_key=unknown,
+                kind=KIND,
+                payload={},
+                state="failed",
+                failure_code="invalid_catalog",
+            )
+            db.add(other)
+            await db.flush()
+            return new_provider, new_datasets, job.admin_ref, other.admin_ref
+
+    new_provider, new_datasets, retry_ref, permanent_ref = asyncio.run(seed())
+
+    async def set_cooldown() -> None:
+        async with session(local) as db:
+            budget = await locked_budget(db, key, await database_time(db))
+            budget.day_used = 2
+            budget.blocked_until = ready
+
+    async def relax_for_simulated_next_window() -> None:
+        async with session(local) as db:
+            job = await db.get(Job, request.job_key)
+            assert job and job.run_at == ready and job.attempts == 0
+            assert job.lease_token is None and job.manual_retries == 1
+            budget = await db.get(ProviderBudget, key)
+            assert budget and budget.day_used == 2 and budget.blocked_until == ready
+            budget.blocked_until = None
+            job.run_at = await database_time(db)
+        dbs = Database(local.database)
+        try:
+            lease = await claim(dbs, key, job_key=request.job_key)
+            assert lease
+            async with dbs.sessions.begin() as db:
+                assert isinstance(
+                    await prepare_request(
+                        db, local, lease, SyntheticCatalog(), SYNTHETIC_LIMITS
+                    ),
+                    tuple,
+                )
+                job = await owned_job(db, lease)
+                assert job
+                release(job, "succeeded")
+        finally:
+            await dbs.close()
+
+    async def revoke_rights(revoke: bool) -> None:
+        async with session(local) as db:
+            await db.execute(
+                update(DatasetRight)
+                .where(
+                    DatasetRight.dataset_id.in_([dataset_id("US"), dataset_id("IN")]),
+                    DatasetRight.operation == Operation.FETCH.value,
+                )
+                .values(revoked_at=func.clock_timestamp() if revoke else None)
+            )
+
+    async def restore() -> None:
+        await revoke_rights(False)
+        async with session(local) as db:
+            await db.execute(
+                delete(Job).where(Job.job_key.in_((request.job_key, unknown)))
+            )
+            budget = await db.get(ProviderBudget, key)
+            if budget:
+                await db.delete(budget)
+            if new_datasets:
+                await db.execute(
+                    delete(DatasetRight).where(
+                        DatasetRight.dataset_id.in_(new_datasets)
+                    )
+                )
+                await db.execute(delete(Dataset).where(Dataset.id.in_(new_datasets)))
+            provider = await db.get(Provider, key)
+            if new_provider and provider:
+                await db.delete(provider)
+            elif provider:
+                provider.enabled = True
+
+    def change(enabled: bool, previous: bool) -> dict[str, object]:
+        return {
+            "enabled": enabled,
+            "previous": previous,
+            "reason": "rights_reviewed" if enabled else "provider_outage",
+        }
+
+    email = address()
+    try:
+        with client_for(local) as client:
+            verified_account(client, email)
+            assert send(client, path, change(False, True), "PATCH").status_code == 403
+            actor = asyncio.run(ids_for(local, email))[email]
+            assert asyncio.run(provision(local, actor, grant=True))
+            assert login(client, email).status_code == 200
+            assert client.patch(API + path, json=change(False, True)).status_code == 403
+
+            async def check_busy_provider() -> None:
+                async with session(local) as db:
+                    provider = await db.get(Provider, key, with_for_update=True)
+                    assert provider and provider.enabled
+                    denied = await asyncio.to_thread(
+                        send, client, path, change(False, True), "PATCH"
+                    )
+                    assert denied.status_code == 409
+                    assert denied.json()["code"] == "admin_resource_busy"
+
+            asyncio.run(check_busy_provider())
+            assert send(client, path, change(False, True), "PATCH").status_code == 204
+            assert send(client, path, change(False, True), "PATCH").status_code == 204
+            retry_path = f"/admin/jobs/{retry_ref}/retry"
+            retry_body = {"attempts": 5, "reason": "recovery_review"}
+            assert send(client, retry_path, retry_body).json()["code"] == "job_gated"
+            asyncio.run(revoke_rights(True))
+            assert (
+                send(client, path, change(True, False), "PATCH").json()["code"]
+                == "provider_gated"
+            )
+            asyncio.run(revoke_rights(False))
+            assert send(client, path, change(True, False), "PATCH").status_code == 204
+            assert (
+                send(
+                    client,
+                    f"/admin/jobs/{permanent_ref}/retry",
+                    {**retry_body, "attempts": 0},
+                ).status_code
+                == 409
+            )
+            assert (
+                send(client, retry_path, {**retry_body, "attempts": 4}).status_code
+                == 409
+            )
+            asyncio.run(set_cooldown())
+            quota = {
+                "minute": 2,
+                "day": 3,
+                "previous_minute": None,
+                "previous_day": None,
+                "reason": "quota_review",
+            }
+            assert (
+                send(client, path + "/quota", {**quota, "day": 51}, "PATCH").json()[
+                    "code"
+                ]
+                == "quota_exceeds_limit"
+            )
+            assert send(client, path + "/quota", quota, "PATCH").status_code == 204
+            assert (
+                send(client, path + "/quota", {**quota, "day": 5}, "PATCH").json()[
+                    "code"
+                ]
+                == "quota_changed"
+            )
+            view = next(
+                provider["budget"]
+                for provider in client.get(ADMIN + "/data?limit=25").json()["providers"]
+                if provider["key"] == key
+            )
+            assert (view["day_used"], view["day_limit"], view["day_override"]) == (
+                2,
+                3,
+                3,
+            )
+            assert send(client, retry_path, retry_body).json() == {"queued": True}
+            assert send(client, retry_path, retry_body).json() == {"queued": False}
+            asyncio.run(relax_for_simulated_next_window())
+
+            async def check() -> None:
+                async with session(local) as db:
+                    at = await database_time(db)
+                    assert (
+                        await reserve_request(
+                            db, key, SYNTHETIC_LIMITS, at, backfill=False
+                        )
+                        is not None
+                    )
+                    matches = (
+                        await db.scalars(
+                            select(AuditEvent)
+                            .where(
+                                AuditEvent.actor_id == actor,
+                                AuditEvent.target_id.in_(
+                                    (retry_ref, provider_ref(key))
+                                ),
+                            )
+                            .order_by(AuditEvent.created_at)
+                        )
+                    ).all()
+                    assert [row.action for row in matches] == [
+                        "suspend_provider",
+                        "resume_provider",
+                        "change_quota",
+                        "retry_job",
+                    ]
+                    assert matches[2].change["day"] == 3
+                    job = await db.get(Job, request.job_key)
+                    assert job and job.state == "succeeded" and job.attempts == 1
+                    job.state = "pending"
+                    provider = await db.get(Provider, key)
+                    assert provider
+                    provider.enabled = False
+                dbs = Database(local.database)
+                try:
+                    assert await claim(dbs, key, job_key=request.job_key) is None
+                finally:
+                    await dbs.close()
+
+            asyncio.run(check())
+    finally:
+        asyncio.run(restore())
+
+
+@pytest.mark.integration
+def test_scheduled_cleanup_is_bounded_and_idempotent(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = settings.model_copy(update={"admin_fixtures": True})
+    email = address()
+    at = datetime.now(UTC)
+    active, deleting, conversation = uuid4(), uuid4(), uuid4()
+    expired, fresh, saved = uuid4(), uuid4(), uuid4()
+
+    async def seed() -> None:
+        async with session(local) as db:
+            removed = Account(
+                id=deleting, name="Fixture purge", email=address(), verified_at=at
+            )
+            db.add_all(
+                [
+                    Account(
+                        id=active,
+                        name="Fixture active",
+                        email=address(),
+                        verified_at=at,
+                    ),
+                    removed,
+                ]
+            )
+            await db.flush()
+            await queue_deletion(db, removed)
+            db.add(
+                Conversation(
+                    id=conversation,
+                    owner_id=active,
+                    title="Synthetic retention",
+                    created_at=at,
+                    updated_at=at,
+                )
+            )
+            await db.flush()
+            for id_, scope, expires in (
+                (expired, "chat", at - timedelta(hours=3)),
+                (fresh, "chat", at + timedelta(hours=3)),
+                (saved, "library", None),
+            ):
+                db.add(
+                    Attachment(
+                        id=id_,
+                        owner_id=active,
+                        conversation_id=conversation if scope == "chat" else None,
+                        filename="Fixture.txt",
+                        format="txt",
+                        content=b"test",
+                        size_bytes=4,
+                        details={},
+                        scope=scope,
+                        expires_at=expires,
+                        saved_at=at if scope == "library" else None,
+                    )
+                )
+
+    async def worker() -> None:
+        database = Database(local.database)
+        try:
+            # A partial failure after account purge is safe to resume.
+            async def transient(*_: object) -> int:
+                raise OSError("fixture-only")
+
+            with monkeypatch.context() as patch:
+                patch.setattr("finfetch.admin.cleanup.attachment_cleanup", transient)
+                assert await run_cleanup(database, local) == "retry"
+            async with database.sessions.begin() as db:
+                assert await db.get(Account, deleting) is None
+                assert await db.get(Attachment, expired) is not None
+                job = await db.scalar(select(Job).where(Job.kind == CLEANUP_KIND))
+                assert (
+                    job
+                    and job.state == "pending"
+                    and job.failure_code == "cleanup_retry"
+                )
+                job.run_at = await database_time(db)
+            assert await run_cleanup(database, local) == "succeeded"
+            assert await run_cleanup(database, local) == "idle"
+            async with database.sessions.begin() as db:
+                assert await db.get(Attachment, expired) is None
+                assert await db.get(Attachment, fresh) is not None
+                assert await db.get(Attachment, saved) is not None
+                assert await db.get(Account, active) is not None
+                assert (
+                    await db.scalar(
+                        select(func.count())
+                        .select_from(Job)
+                        .where(Job.kind == CLEANUP_KIND)
+                    )
+                    == 1
+                )
+        finally:
+            await database.close()
+
+    asyncio.run(seed())
+    try:
+        with client_for(local) as client:
+            payload = {"reason": "retention_cleanup"}
+            assert client.post(ADMIN + "/cleanup", json=payload).status_code == 403
+            verified_account(client, email)
+            assert send(client, "/admin/cleanup", payload).status_code == 403
+            actor = asyncio.run(ids_for(local, email))[email]
+            assert asyncio.run(provision(local, actor, grant=True))
+            assert login(client, email).status_code == 200
+            assert send(client, "/admin/cleanup", payload).json() == {"queued": True}
+            assert send(client, "/admin/cleanup", payload).json() == {"queued": False}
+            asyncio.run(worker())
+            assert send(client, "/admin/cleanup", payload).json() == {"queued": False}
+    finally:
+
+        async def restore() -> None:
+            async with session(local) as db:
+                await db.execute(delete(Job).where(Job.kind == CLEANUP_KIND))
+                await db.execute(
+                    delete(Account).where(Account.id.in_((active, deleting)))
+                )
+
         asyncio.run(restore())

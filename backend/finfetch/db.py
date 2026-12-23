@@ -12,6 +12,7 @@ from sqlalchemy import (
     MetaData,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -39,14 +40,17 @@ class Job(Base):
     __tablename__ = "jobs"
     __table_args__ = (
         CheckConstraint("attempts >= 0", name="attempts"),
+        CheckConstraint("manual_retries BETWEEN 0 AND 1", name="manual_retries"),
         CheckConstraint(
             "state IN ('pending', 'running', 'succeeded', 'failed')", name="state"
         ),
         Index("ix_jobs_state_run_at", "state", "run_at"),
         Index("ix_jobs_kind_state_lease", "kind", "state", "lease_until"),
+        UniqueConstraint("admin_ref", name="uq_jobs_admin_ref"),
     )
 
     job_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    admin_ref: Mapped[UUID] = mapped_column(server_default=func.gen_random_uuid())
     kind: Mapped[str] = mapped_column(String(64))
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
     payload_version: Mapped[int] = mapped_column(server_default="1")
@@ -58,6 +62,7 @@ class Job(Base):
     lease_token: Mapped[UUID | None]
     failure_code: Mapped[str | None] = mapped_column(String(40))
     attempts: Mapped[int] = mapped_column(server_default="0")
+    manual_retries: Mapped[int] = mapped_column(server_default="0")
 
 
 def migration_heads(connection: Connection) -> set[str]:

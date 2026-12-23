@@ -23,7 +23,7 @@ from finfetch.market.contracts import (
     Right,
 )
 from finfetch.market.fixtures import SyntheticCatalog
-from finfetch.market.models import Dataset
+from finfetch.market.models import Dataset, Provider
 from finfetch.market.provider_http import REQUEST_TIMEOUT, ProviderError
 from finfetch.market.service import (
     CatalogUnavailable,
@@ -112,9 +112,14 @@ async def claim(
     kind: str = KIND,
     job_key: str | None = None,
     dataset_id: UUID | None = None,
+    internal: bool = False,
 ) -> Lease | None:
     async with database.sessions.begin() as db:
         now = await database_time(db)
+        if not internal and not await db.scalar(
+            select(Provider.enabled).where(Provider.key == provider_key)
+        ):
+            return None
         query = select(Job).where(
             Job.kind == kind, Job.payload["provider_key"].as_string() == provider_key
         )
@@ -199,10 +204,10 @@ async def prepare_request(
 
     try:
         fetch = await require_catalog_right(
-            db, settings, request.scope, Operation.FETCH
+            db, settings, request.scope, Operation.FETCH, lock=True
         )
         grant = await require_catalog_right(
-            db, settings, request.scope, Operation.STORE
+            db, settings, request.scope, Operation.STORE, lock=True
         )
         if fetch.version != grant.version or grant.provider_key != provider.key:
             raise CatalogUnavailable
@@ -277,10 +282,10 @@ async def complete(
 
         try:
             fetch = await require_catalog_right(
-                db, settings, request.scope, Operation.FETCH
+                db, settings, request.scope, Operation.FETCH, lock=True
             )
             current = await require_catalog_right(
-                db, settings, request.scope, Operation.STORE
+                db, settings, request.scope, Operation.STORE, lock=True
             )
             if current != grant or fetch.version != grant.version:
                 raise CatalogUnavailable

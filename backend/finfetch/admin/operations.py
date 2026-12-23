@@ -1,11 +1,13 @@
 from datetime import UTC, datetime
 from typing import Literal, cast
+from uuid import UUID
 
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from finfetch.admin.models import AuditEvent, FeedbackEntry
+from finfetch.admin.recovery import CLEANUP_KIND, retry_candidate
 from finfetch.ai.attachment_contracts import GLOBAL_BYTES, GLOBAL_FILES
 from finfetch.ai.models import Attachment, Usage
 from finfetch.db import Job
@@ -15,7 +17,7 @@ from finfetch.settings import Settings
 
 JobState = Literal["pending", "running", "succeeded", "failed"]
 FeedbackCategory = Literal["accessibility", "accounts", "research", "library", "other"]
-KINDS = (*JOB_KINDS, PURGE_KIND)
+KINDS = (*JOB_KINDS, PURGE_KIND, CLEANUP_KIND)
 FAILURES = {
     "provider_budget": "Waiting for the provider request budget",
     "provider_throttled": "Provider rate limit reached",
@@ -39,16 +41,20 @@ FAILURES = {
     "sec_storage_retry": "Filing storage temporarily unavailable",
     "alert_evaluation_retry": "Alert evaluation deferred",
     "alert_evaluation_failed": "Alert evaluation failed",
+    "cleanup_retry": "Cleanup interrupted; retry is bounded",
 }
 
 
 class JobRow(BaseModel):
+    id: UUID
     kind: str
     state: JobState
     attempts: int
     next_at: datetime | None
     lease_expired: bool
     reason: str | None
+    manual_retries: int
+    can_retry: bool
 
 
 class JobPage(BaseModel):
@@ -105,7 +111,14 @@ async def jobs(
 ) -> JobPage:
     totals = await counts(db)
     statement = select(
-        Job.kind, Job.state, Job.attempts, Job.run_at, Job.lease_until, Job.failure_code
+        Job.admin_ref,
+        Job.kind,
+        Job.state,
+        Job.attempts,
+        Job.run_at,
+        Job.lease_until,
+        Job.failure_code,
+        Job.manual_retries,
     ).where(Job.kind.in_(KINDS))
     if state is not None:
         statement = statement.where(Job.state == state)
@@ -119,14 +132,17 @@ async def jobs(
     return JobPage(
         items=[
             JobRow(
+                id=ref,
                 kind=kind,
                 state=cast(JobState, status),
                 attempts=attempts,
                 next_at=scheduled if status == "pending" else None,
                 lease_expired=status == "running" and (lease is None or lease <= at),
                 reason=FAILURES.get(code, "Other recorded failure") if code else None,
+                manual_retries=retries,
+                can_retry=retry_candidate(kind, status, code, retries),
             )
-            for kind, status, attempts, scheduled, lease, code in rows
+            for ref, kind, status, attempts, scheduled, lease, code, retries in rows
         ],
         counts=totals,
         total=totals[state] if state else sum(totals.values()),

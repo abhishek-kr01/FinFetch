@@ -46,6 +46,8 @@ const provider = z.object({
   key: z.string(),
   name: z.string(),
   enabled: z.boolean(),
+  can_suspend: z.boolean(),
+  can_resume: z.boolean(),
   budget: z
     .object({
       minute_used: count,
@@ -53,16 +55,23 @@ const provider = z.object({
       day_used: count,
       day_limit: count,
       next_at: timestamp.nullable(),
+      maximum_minute: count,
+      maximum_day: count,
+      minute_override: count.nullable(),
+      day_override: count.nullable(),
     })
     .nullable(),
 });
 const job = z.object({
+  id: z.uuid(),
   kind: z.string(),
   state: jobState,
   attempts: count,
   next_at: timestamp.nullable(),
   lease_expired: z.boolean(),
   reason: z.string().nullable(),
+  manual_retries: count,
+  can_retry: z.boolean(),
 });
 const overview = z.object({
   checked_at: timestamp,
@@ -93,6 +102,7 @@ const overview = z.object({
 export type AdminAccount = z.infer<typeof account>;
 export type AdminDataset = z.infer<typeof dataset>;
 export type AdminJob = z.infer<typeof job>;
+export type AdminProvider = z.infer<typeof provider>;
 export type JobState = z.infer<typeof jobState>;
 export const pageSize = 15;
 
@@ -191,4 +201,59 @@ export const changeAdminDataset = (
       enabled: !row.configured,
       previous: row.configured,
     }),
+  );
+
+export const changeAdminProvider = (
+  row: AdminProvider,
+  csrf: string,
+  reason: string,
+) =>
+  request(
+    "/admin/providers/" + encodeURIComponent(row.key),
+    z.undefined(),
+    204,
+    write("PATCH", csrf, {
+      enabled: !row.enabled,
+      previous: row.enabled,
+      reason,
+    }),
+  );
+
+export const changeAdminQuota = (
+  row: AdminProvider,
+  csrf: string,
+  minute: number | null,
+  day: number | null,
+) =>
+  request(
+    "/admin/providers/" + encodeURIComponent(row.key) + "/quota",
+    z.undefined(),
+    204,
+    write("PATCH", csrf, {
+      minute,
+      day,
+      previous_minute: row.budget?.minute_override ?? null,
+      previous_day: row.budget?.day_override ?? null,
+      reason: "quota_review",
+    }),
+  );
+
+const queued = z.object({ queued: z.boolean() });
+export const retryAdminJob = (row: AdminJob, csrf: string) =>
+  request(
+    "/admin/jobs/" + row.id + "/retry",
+    queued,
+    200,
+    write("POST", csrf, {
+      attempts: row.attempts,
+      reason: "recovery_review",
+    }),
+  );
+
+export const scheduleAdminCleanup = (csrf: string) =>
+  request(
+    "/admin/cleanup",
+    queued,
+    200,
+    write("POST", csrf, { reason: "retention_cleanup" }),
   );

@@ -11,7 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from test_comparison import settings as settings
 from test_news import rss
 
+from finfetch.admin.recovery import retry_job
 from finfetch.db import Database, Job
+from finfetch.identity.service import IdentityError
 from finfetch.market.contracts import MarketCode
 from finfetch.market.disclosure_sources import FED as FED_CALENDAR
 from finfetch.market.disclosure_worker import run_one as run_disclosure
@@ -239,6 +241,16 @@ def test_news_quota_retry_and_source_freshness(settings: Settings) -> None:
                     await db.flush()
                     status = await source_status(db, FED, current, True)
                     assert status.status == "failed"
+                    with pytest.raises(IdentityError, match="job_gated"):
+                        await retry_job(
+                            db,
+                            configured,
+                            uuid4(),
+                            prior.admin_ref,
+                            prior.attempts,
+                            uuid4().hex,
+                        )
+                    assert prior.state == "failed" and prior.manual_retries == 0
                 await transaction.rollback()
         finally:
             await database.close()

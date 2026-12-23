@@ -286,6 +286,9 @@ class ProviderBudget(Base):
     __tablename__ = "provider_budgets"
     __table_args__ = (
         CheckConstraint("minute_used >= 0 AND day_used >= 0", name="nonnegative"),
+        CheckConstraint(
+            "minute_override > 0 AND day_override > 0", name="positive_override"
+        ),
     )
 
     provider_key: Mapped[str] = mapped_column(
@@ -296,6 +299,8 @@ class ProviderBudget(Base):
     day_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     day_used: Mapped[int]
     blocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    minute_override: Mapped[int | None]
+    day_override: Mapped[int | None]
 
 
 class NewsItem(Base):

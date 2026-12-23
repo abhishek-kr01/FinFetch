@@ -233,6 +233,26 @@ uv run --locked python -m finfetch.admin.provision revoke ACCOUNT_UUID
 
 Sign in again after a role change, then open `/admin`. Local roles default to User. The workspace exposes sanitized operational views and audited session revocation or eligible dataset toggles. Source qualification and rights remain enforced. Feedback intake accepts a category from a verified local account and presents only the category and timestamp in Overview.
 
+### Local operational recovery
+
+Use the isolated V2 database and the local administrator setup above. Check `/health/live` and `/health/ready` on the backend. If readiness fails, verify the database and Alembic revision before operating the queue. Provider health and coverage appear in Admin Data.
+
+| Situation | Recovery |
+| --- | --- |
+| Provider outage or source-rights change | In **Data**, suspend the affected provider or disable the specific dataset. A suspension withholds provider data and pauses new claims. Workers recheck rights before storing results from in-flight requests. Review authorization and evidence before resuming a provider. Disabled datasets stay disabled. |
+| Quota exhaustion or throttling | Check UTC budget windows and the next eligible time. Adjust provider limits within the approved application maximums or clear an override to restore its default. Counters, upstream cooldowns and the incremental request reserve remain enforced. An indefinite cooldown requires a separate policy review. |
+| Failed or interrupted job | Check the latest safe reason, attempt count and lease state in **Jobs**. Let the worker reclaim expired leases. After resolving the cause, confirm **Retry job** for an eligible failure. This queues one capped retry cycle on the original job with its existing identity, payload and next eligible time. Start the same worker that normally handles that job. Invalid jobs, superseded source refreshes and unconfirmed deletion jobs require investigation. |
+| Retention or account deletion backlog | Confirm **Schedule cleanup** in **Jobs**, then run the local cleanup worker. It processes confirmed account deletions, expired chat-scoped files and expired qualified source metadata in bounded batches. Account deletion and the existing file lifecycle determine eligibility. Saved Library files on active accounts follow their existing deletion policy. Review the resulting job status and sanitized counts. |
+
+From `backend/`, process one queued cleanup or use one external **local** scheduler to schedule and process a bounded batch. The scheduler can call `tick` every few minutes. Scheduling deduplicates hourly and while cleanup is pending or running. There is no work scheduled from a web replica. A local scheduler job is intentionally not installed by the application.
+
+```text
+uv run --locked python -m finfetch.admin.cleanup run
+uv run --locked python -m finfetch.admin.cleanup tick
+```
+
+Use `schedule` to enqueue without processing. CLI scheduling is audited as a local operator action. Each successful cleanup step commits independently, so a recovered batch continues from the records that are still eligible. Handling of PostgreSQL backups and WAL follows separately approved retention and recovery requirements. Hosted admin and scheduled cleanup remain gated.
+
 ## Verification
 
 From `backend/`, run:
