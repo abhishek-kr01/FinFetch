@@ -259,7 +259,7 @@ npm run test:e2e
 
 For the additional attachment and Library-file browser journeys, set `FINFETCH_ATTACHMENT_FIXTURES=true` in the isolated test environment and run `npx --no-install playwright test tests/e2e/attachments.spec.ts tests/e2e/library-files.spec.ts`. Run the default regression first with attachments disabled.
 
-For the isolated admin browser journey, set `FINFETCH_ADMIN_FIXTURES=true` and `FINFETCH_RESEARCH_FIXTURES=true` in the test environment. Run `uv run --project ../backend --locked python -m finfetch.market.worker seed` and `npx --no-install playwright test tests/e2e/admin.spec.ts` from `frontend/`. The default browser suite checks that administration is unavailable with the fixture flag off.
+For the isolated admin browser journey, set `FINFETCH_ADMIN_FIXTURES=true` and `FINFETCH_RESEARCH_FIXTURES=true` in the test environment. Run `uv run --locked python -m finfetch.market.worker seed` from `backend/`, then `npx --no-install playwright test tests/e2e/admin.spec.ts` from `frontend/`. The default browser suite checks that administration is unavailable with the fixture flag off.
 
 Playwright starts the production frontend on 3100 and backend on 8100. Build with the test backend origin first because Next.js sets rewrites at build time. Install browser system libraries where needed. Run `npm --prefix frontend audit --audit-level=high`, `uv run --project backend --locked pip-audit --strict` and `python .github/scripts/scan_workspace.py` from the repository root for the dependency and redacted source checks. CI uses its own disposable PostgreSQL database and scans V2 commit history. See [PROJECT_STATUS.md](docs/PROJECT_STATUS.md) for verification results and release blockers.
 

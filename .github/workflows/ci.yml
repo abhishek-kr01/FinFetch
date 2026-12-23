@@ -91,7 +91,7 @@ jobs:
           FINFETCH_ADMIN_FIXTURES: "true"
           FINFETCH_RESEARCH_FIXTURES: "true"
         run: |
-          uv run --project ../backend --locked python -m finfetch.market.worker seed
+          (cd ../backend && uv run --locked python -m finfetch.market.worker seed)
           npx --no-install playwright test tests/e2e/admin.spec.ts
       - name: Check dependency advisories
         run: |
