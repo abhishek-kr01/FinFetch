@@ -1,0 +1,133 @@
+name: V2 foundation
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v2-foundation-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  foundation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CI: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+      FINFETCH_APP_ENV: test
+      FINFETCH_APP_ORIGIN: http://127.0.0.1:3100
+      FINFETCH_BACKEND_ORIGIN: http://127.0.0.1:8100
+      FINFETCH_DATABASE_URL: postgresql+asyncpg://finfetch_ci@127.0.0.1:5432/finfetch_ci
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: finfetch_ci
+          POSTGRES_DB: finfetch_ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U finfetch_ci -d finfetch_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version-file: backend/.python-version
+      - name: Bootstrap uv and npm
+        run: |
+          python -m pip install --disable-pip-version-check uv==0.13.13
+          npm install --global npm@12.2.3 --no-audit --no-fund
+      - name: Check backend and migrate the isolated database
+        working-directory: backend
+        run: |
+          uv sync --locked
+          uv run --locked ruff check finfetch migrations tests ../.github/scripts
+          uv run --locked ruff format --check finfetch migrations tests ../.github/scripts
+          uv run --locked mypy
+          uv run --locked alembic upgrade head
+          uv run --locked alembic check
+          uv run --locked pytest
+      - name: Check and build frontend
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run lint
+          npm run format:check
+          npm run typecheck
+          npm test
+          npm run build
+      - name: Browser smoke tests
+        working-directory: frontend
+        run: |
+          npx --no-install playwright install --with-deps chromium
+          npm run test:e2e
+      - name: Synthetic attachment browser verification
+        working-directory: frontend
+        env:
+          FINFETCH_ATTACHMENT_FIXTURES: "true"
+        run: npx --no-install playwright test tests/e2e/attachments.spec.ts tests/e2e/library-files.spec.ts
+      - name: Isolated admin browser verification
+        working-directory: frontend
+        env:
+          FINFETCH_ADMIN_FIXTURES: "true"
+          FINFETCH_RESEARCH_FIXTURES: "true"
+        run: |
+          (cd ../backend && uv run --locked python -m finfetch.market.worker seed)
+          npx --no-install playwright test tests/e2e/admin.spec.ts
+      - name: Check dependency advisories
+        env:
+          PILLOW_PROMOTION_EXCEPTION: >-
+            ${{ github.event_name == 'pull_request'
+                && github.repository == 'abhishek-kr01/FinFetch'
+                && github.event.number == 1
+                && github.event.pull_request.base.ref == 'main'
+                && github.event.pull_request.base.sha == 'cf3ffdea948e3e98711050abc902060e07a9fdfd'
+                && github.event.pull_request.head.repo.full_name == github.repository
+                && github.event.pull_request.head.ref == 'dev'
+                && vars.FINFETCH_PR_1_PILLOW_HEAD != ''
+                && github.event.pull_request.head.sha == vars.FINFETCH_PR_1_PILLOW_HEAD }}
+        run: |
+          failed=0
+          npm --prefix frontend audit --audit-level=high || failed=1
+          # Owner-approved development-only exception, pending the Pillow 13.1.0 release.
+          # PR #1 also permits the exact approved head while the temporary variable is set.
+          # Main pushes and release checks remain strict. Remove exceptions when patched.
+          audit_args=()
+          if [[ "$GITHUB_REF" == "refs/heads/dev" ]]; then
+            audit_args+=(--ignore-vuln CVE-2026-137940)
+          elif [[ "$PILLOW_PROMOTION_EXCEPTION" == "true" ]]; then
+            echo 'Using the owner-approved Pillow exception for the pinned PR #1 head.'
+            audit_args+=(--ignore-vuln CVE-2026-137940)
+          fi
+          uv run --project backend --locked pip-audit --strict --progress-spinner off "${audit_args[@]}" || failed=1
+          exit "$failed"
+      - name: Scan V2 workspace and commit history
+        if: ${{ !cancelled() }}
+        run: |
+          dir="$(mktemp -d)"
+          curl --fail --silent --show-error --location --max-time 60 \
+            --output "$dir/gitleaks.tar.gz" \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $dir/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/gitleaks.tar.gz" -C "$dir" gitleaks
+          python .github/scripts/scan_workspace.py "$dir/gitleaks"
+          "$dir/gitleaks" git --redact=100 --no-banner --log-opts 'cf3ffdea948e3e98711050abc902060e07a9fdfd..HEAD' .
