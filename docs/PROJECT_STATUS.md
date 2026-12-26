@@ -2,7 +2,7 @@
 
 **Updated 26 December 2026**
 
-M0A through M8A are accepted. M8B local rehearsal is verified and separate staging was skipped by owner decision. The owner approved a one-time code promotion to `main` through PR #1. The strict Pillow advisory check and the other public release gates remain open.
+M0A through M8A are accepted. M8B local rehearsal is verified and separate staging was skipped by owner decision. V2 code is on `main` at `bb0ee32` through PR #1. The strict Pillow advisory gate and other production blockers remain open.
 
 ## Source of truth
 
@@ -32,7 +32,7 @@ M0A through M8A are accepted. M8B local rehearsal is verified and separate stagi
 | M5 · News, events and alerts | M5A–M5D and local closure accepted and published through `63a3a08`. | [M5A implementation](#m5a-news-implementation) · [M5B implementation](#m5b-reports-and-events-implementation) · [M5C implementation](#m5c-basic-alerts-and-notifications-implementation) · [M5D closure review](#m5d-failure-handling-and-m5-closure-review). |
 | M6 · AI | M6A–M6D accepted and published through `313d1f1`. Hosted CI passed with temporary Pillow exception. External release gates open. | [M6 planning and capability review](#m6-planning-and-m6a-stitch-handoff) · [M6A implementation](#m6a-conversations-and-orchestration-implementation) · [M6B implementation](#m6b-financial-tools-and-contextual-ask-ai-implementation) · [M6C implementation](#m6c-multimodal-attachment-implementation) · [M6D implementation and closure](#m6d-structured-response-implementation-and-m6-closure-review) · [Security recheck](#m6-closure-dependency-security-recheck). |
 | M7 · Library and admin | Accepted and published on `dev` at `4807ed9`. Hosted CI passed. | [M7A implementation and verification](#m7a-research-library-implementation) · [M7B implementation](#m7b-file-lifecycle-implementation) · [M7C implementation](#m7c-internal-admin-implementation) · [M7D recovery and closure](#m7d-operational-recovery-and-m7-closure). |
-| M8 · Release | M8A accepted on `dev` at `2f752e3`. M8B local rehearsal verified. Separate staging skipped by owner decision. Main promotion blocked. M8C–M8D pending. | [M8A evidence](#m8a-full-verification-and-release-triage) · [M8B local verification and merge decision](#m8b-local-verification-and-merge-decision). |
+| M8 · Release | M8A accepted on `dev` at `2f752e3`. M8B local rehearsal verified. Separate staging skipped by owner decision. V2 code merged to `main` at `bb0ee32`. M8C–M8D pending. | [M8A evidence](#m8a-full-verification-and-release-triage) · [M8B local verification](#m8b-local-verification-and-merge-decision) · [Code promotion](#m8b-one-time-code-promotion). |
 
 ## Approved decisions and planning changes
 
@@ -1446,7 +1446,11 @@ Source review of `backend/finfetch/ai/attachment_parser.py`, `backend/finfetch/a
 
 The owner approved a `dev` → `main` merge before deployment with a single-advisory exception scoped to [PR #1](https://github.com/abhishek-kr01/FinFetch/pull/1). The exception matches the repository, PR number, base branch and V1 SHA, source branch and exact reviewed head pinned in a temporary Actions variable. The CI log identifies when the exception is used. Remove the pin after the merge. The strict audit for `main` and production release, npm audit, secret scanning and functional checks stay active. No change to application code, dependencies or provider gates.
 
-V1 remains anchored at `cf3ffdea948e3e98711050abc902060e07a9fdfd` as the first parent of the intended merge. No history rewrite or V1 tag is authorized. The code promotion does not authorize deployment, M8C or a release.
+The approval covered a merge commit with V1 at `cf3ffdea948e3e98711050abc902060e07a9fdfd` as its first parent. Deployment, tags, M8C and public release remain separate approval gates.
+
+**Verified promotion (26 December 2026).** GitHub merged the exact head `927066a9365e6122e913b3a0a4ad45d379c30126` into `main` at `bb0ee320fcc389f8c544564c0c23e58b1a990370`. The first parent is the verified V1 commit. The second parent is the reviewed V2 head, and the merged tree exactly matches the tree tested in PR CI. All PR and `dev` checks passed. PR CI reported one ignored advisory and no other known Python vulnerabilities, and npm audit and workspace/history secret scans passed. Removed the temporary Actions variable after merging and verified its absence. No force-push, deployment, tag or release occurred. [Merged PR](https://github.com/abhishek-kr01/FinFetch/pull/1) · [PR CI](https://github.com/abhishek-kr01/FinFetch/actions/runs/51952963856)
+
+**Strict `main` verification.** The post-merge run confirmed the one-time exception was off. The strict backend audit failed only on Pillow 13.0.0 (`CVE-2026-137940`). npm audit reported zero vulnerabilities. Backend, schema, frontend build, browser, attachment, admin and redacted workspace/history checks passed. Production remains blocked by the Pillow advisory and the release blockers above. [Main CI](https://github.com/abhishek-kr01/FinFetch/actions/runs/51954290712)
 
 ## Phase update format
 
