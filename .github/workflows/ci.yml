@@ -94,13 +94,28 @@ jobs:
           (cd ../backend && uv run --locked python -m finfetch.market.worker seed)
           npx --no-install playwright test tests/e2e/admin.spec.ts
       - name: Check dependency advisories
+        env:
+          PILLOW_PROMOTION_EXCEPTION: >-
+            ${{ github.event_name == 'pull_request'
+                && github.repository == 'abhishek-kr01/FinFetch'
+                && github.event.number == 1
+                && github.event.pull_request.base.ref == 'main'
+                && github.event.pull_request.base.sha == 'cf3ffdea948e3e98711050abc902060e07a9fdfd'
+                && github.event.pull_request.head.repo.full_name == github.repository
+                && github.event.pull_request.head.ref == 'dev'
+                && vars.FINFETCH_PR_1_PILLOW_HEAD != ''
+                && github.event.pull_request.head.sha == vars.FINFETCH_PR_1_PILLOW_HEAD }}
         run: |
           failed=0
           npm --prefix frontend audit --audit-level=high || failed=1
           # Owner-approved development-only exception, pending the Pillow 13.1.0 release.
-          # Remove when patched, and before release. Strict audit still applies elsewhere.
+          # PR #1 also permits the exact approved head while the temporary variable is set.
+          # Main pushes and release checks remain strict. Remove exceptions when patched.
           audit_args=()
           if [[ "$GITHUB_REF" == "refs/heads/dev" ]]; then
+            audit_args+=(--ignore-vuln CVE-2026-137940)
+          elif [[ "$PILLOW_PROMOTION_EXCEPTION" == "true" ]]; then
+            echo 'Using the owner-approved Pillow exception for the pinned PR #1 head.'
             audit_args+=(--ignore-vuln CVE-2026-137940)
           fi
           uv run --project backend --locked pip-audit --strict --progress-spinner off "${audit_args[@]}" || failed=1
