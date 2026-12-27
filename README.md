@@ -4,9 +4,11 @@ FinFetch is a financial research workspace for US and Indian markets. The build 
 
 Start with [PROJECT_STATUS.md](docs/PROJECT_STATUS.md) for the current phase and [AGENTS.md](AGENTS.md) for engineering rules. The [PRD](docs/FinFetch_V2_PRD.md), [TRD](docs/FinFetch_V2_TRD.md), [System Design](docs/FinFetch_V2_System_Design.md) and [roadmap](docs/FinFetch_V2_Implementation_Roadmap.md) define requirements, architecture and delivery.
 
+See [M8C production preparation](docs/PROJECT_STATUS.md#m8c-production-preparation) for the approved release scope, free-tier deployment instructions and outstanding launch gates.
+
 ## Local development
 
-Install Node.js 24.20.0 with npm 12.2.3, Python 3.13.2 with uv 0.13.13, and PostgreSQL 17. Use a fresh V2 database and role. For an existing local PostgreSQL server, its administrator can run these commands from a terminal with PostgreSQL tools on PATH:
+Install Node.js 24.20.0 with npm 12.2.3, Python 3.13.18 with uv 0.13.13, and PostgreSQL 17. Use `uv python install 3.13.18` if you need a managed Python build. Use a fresh V2 database and role. For an existing local PostgreSQL server, its administrator can run these commands from a terminal with PostgreSQL tools on PATH:
 
 ```text
 createuser --pwprompt --no-superuser --no-createdb --no-createrole -U postgres finfetch_app
@@ -39,6 +41,18 @@ Open [Home](http://127.0.0.1:3000). Next.js forwards browser requests under `/ap
 - API failures return a stable code, safe message and request ID. Use the ID to correlate sanitized application logs. Keep Uvicorn access logging disabled to avoid logging request URLs.
 
 For local M1C testing, set `FINFETCH_AUTH_FIXTURES=true` in the backend environment and use the exact loopback frontend URL in `FINFETCH_APP_ORIGIN`. Use a synthetic email ending in `@example.test` and a synthetic password. Open verification and recovery links using **Open local test message** in the same browser. **Continue with Google (local test)** uses a mock identity and does not contact Google. Restarting FastAPI clears the in-memory test inbox and pending Google flows. Account records and sessions persist in the selected V2 test database. Use an isolated database for fixture accounts.
+
+### Bounded local provider verification
+
+Keep credentials in ignored `backend/.env.v2` or the backend process environment. Use a fresh loopback V2 database at migration head and `FINFETCH_APP_ORIGIN=http://127.0.0.1:3100`. Start the frontend on port 3100 with `FINFETCH_BACKEND_ORIGIN=http://127.0.0.1:8100`. Run FastAPI on loopback port 8100 with `uv run --locked uvicorn finfetch.main:create_app --factory --host 127.0.0.1 --port 8100 --no-access-log --no-proxy-headers`. Set only the provider flag needed for the current check in that process. Use a new random `FINFETCH_AUTH_RATE_KEY` of at least 32 characters for either live account provider. Use a different database for live checks and synthetic fixtures.
+
+| Provider | Configuration and local check |
+| --- | --- |
+| Resend Free | Verify a subdomain you own by publishing Resend's SPF and DKIM records. Use a sending-only key for that domain and an authorized receiving mailbox. Set `FINFETCH_RESEND_API_KEY`, `FINFETCH_EMAIL_FROM` (bare verified address), `FINFETCH_AUTH_EMAIL_TEST_RECIPIENT` and optionally `FINFETCH_AUTH_EMAIL_DAILY_LIMIT` (default 25, maximum 90). Run with `FINFETCH_AUTH_EMAIL_ENABLED=true`, `FINFETCH_GOOGLE_OAUTH_ENABLED=false` and `FINFETCH_AUTH_FIXTURES=false`. Turn off sender link tracking for account links. Verify one signup and recovery through the controlled mailbox. Delivery is a bounded post-response task, with one attempt per link and no plaintext token in jobs or logs. A failed send retains the generic browser acknowledgement and can be retried via the existing resend or recovery flow. [Resend DNS](https://resend.com/docs/dashboard/domains/introduction) |
+| Google OAuth | In Google Auth Platform, set External Testing, add the test Gmail or Workspace identity, and create a Web application OAuth client. Register `http://127.0.0.1:3100/api/v1/auth/google/callback` exactly. Set `FINFETCH_GOOGLE_CLIENT_ID`, `FINFETCH_GOOGLE_CLIENT_SECRET`, `FINFETCH_GOOGLE_REDIRECT_URI` and `FINFETCH_GOOGLE_TEST_EMAIL`. Run with `FINFETCH_GOOGLE_OAUTH_ENABLED=true`, `FINFETCH_AUTH_EMAIL_ENABLED=false` and `FINFETCH_AUTH_FIXTURES=false`. Test sign-in and cancellation using the approved browser account. Linking additionally requires an existing verified account and reauthentication. A Google-only deletion requires a recent signed `auth_time` claim from Google. Verify that claim and the deletion flow with the project owner before enabling hosted access. [Google OIDC](https://developers.google.com/identity/openid-connect/openid-connect) |
+| Gemini Developer API Free | Confirm the dedicated project is unbilled. Set `FINFETCH_GEMINI_API_KEY`, `FINFETCH_GEMINI_MODEL=gemini-3.1-flash-lite` and the verified `FINFETCH_GEMINI_VERIFIED_RPM`, `FINFETCH_GEMINI_VERIFIED_TPM` and `FINFETCH_GEMINI_VERIFIED_RPD`. Use a separate loopback fixture process and database with `FINFETCH_AUTH_FIXTURES=true`, both live account flags false and `FINFETCH_GEMINI_PROBE_ENABLED=true` only for the approved [fixed synthetic probes](#local-finfetch-ai-conversations-m6a). Native grounding, sensitive documents and live user inference stay disabled. [Gemini terms](https://aistudio.google.com/docs/terms) · [Rate limits](https://aistudio.google.com/docs/rate-limits) |
+
+No live provider call runs in default CI. Use the [production handoff](docs/PROJECT_STATUS.md#m8c-production-preparation) to review data permissions, hosted credentials, pinned build settings, migration, health, recovery and the separate approvals for deployment and release.
 
 ### Account cleanup
 

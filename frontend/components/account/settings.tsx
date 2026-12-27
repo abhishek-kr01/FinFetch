@@ -30,9 +30,11 @@ const leave = (path = "/") => window.location.assign(path);
 export function AccountSettings({
   confirmDeletion,
   linked,
+  googleFailed,
 }: {
   confirmDeletion: boolean;
   linked: boolean;
+  googleFailed: boolean;
 }) {
   const auth = useAccount(true);
   const account = auth.data?.account;
@@ -70,8 +72,17 @@ export function AccountSettings({
           </Section>
         ) : (
           <>
+            {googleFailed && (
+              <Feedback error>
+                Google verification did not complete. Try again.
+              </Feedback>
+            )}
             {linked && account.google_linked && (
-              <Feedback>Google test identity linked.</Feedback>
+              <Feedback>
+                {auth.data?.fixtures
+                  ? "Google test identity linked."
+                  : "Google account linked."}
+              </Feedback>
             )}
             <ProfileForm key={account.email} account={account} />
             <Security account={account} />
@@ -172,6 +183,8 @@ function ProfileForm({ account }: { account: AccountProfile }) {
 }
 
 function Security({ account }: { account: AccountProfile }) {
+  const auth = useAccount(true);
+  const fixture = auth.data?.fixtures;
   return (
     <Section title="Security">
       {account.has_password ? (
@@ -180,16 +193,24 @@ function Security({ account }: { account: AccountProfile }) {
         </Dialog>
       ) : (
         <p className="secondary-text">
-          Signed in with the Google fixture. Passwords are managed by the
-          identity provider.
+          Signed in with Google. Passwords are managed by the identity provider.
         </p>
       )}
       {account.google_linked ? (
-        <p className="secondary-text">Google test identity linked.</p>
+        <p className="secondary-text">
+          {fixture ? "Google test identity linked." : "Google account linked."}
+        </p>
       ) : (
-        <Dialog title="Link Google test identity" trigger="Link Google">
-          {(close) => <StartGoogle intent="link" close={close} />}
-        </Dialog>
+        (fixture || auth.data?.google_oauth) && (
+          <Dialog
+            title={
+              fixture ? "Link Google test identity" : "Link Google account"
+            }
+            trigger="Link Google"
+          >
+            {(close) => <StartGoogle intent="link" close={close} />}
+          </Dialog>
+        )
       )}
     </Section>
   );
@@ -276,19 +297,24 @@ function StartGoogle({
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     await action.run(async () => {
-      const { state } = await auth.mutate("/auth/google/start", {
-        intent,
-        password: intent === "link" ? data.get("password") : undefined,
-      });
-      leave(`/account/google?intent=${intent}#state=${state}`);
+      const { state, authorization_url } = await auth.mutate(
+        "/auth/google/start",
+        {
+          intent,
+          password: intent === "link" ? data.get("password") : undefined,
+        },
+      );
+      leave(
+        authorization_url ?? `/account/google?intent=${intent}#state=${state}`,
+      );
     });
   }
   return (
     <form className="space-y-4" onSubmit={submit}>
       <p className="secondary-text">
         {intent === "link"
-          ? "Confirm your password, then choose the Google test identity matching your FinFetch email."
-          : "Confirm your identity with the Google test account linked to FinFetch."}
+          ? "Confirm your password, then choose the Google account matching your FinFetch email."
+          : "Confirm your identity with the Google account linked to FinFetch."}
       </p>
       {intent === "link" && (
         <PasswordField name="password" autoComplete="current-password" />
@@ -296,7 +322,9 @@ function StartGoogle({
       <Feedback error>{action.error}</Feedback>
       <div className="flex flex-wrap gap-2">
         <Submit busy={action.busy} disabled={action.seconds > 0}>
-          Continue with Google test
+          {auth.data?.fixtures
+            ? "Continue with Google test"
+            : "Continue with Google"}
         </Submit>
         <button className="control" type="button" onClick={close}>
           Cancel

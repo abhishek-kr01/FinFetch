@@ -140,6 +140,8 @@ def test_fixture_routes_default_to_disabled() -> None:
     with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as client:
         assert client.get("/api/v1/auth/context").json() == {
             "fixtures": False,
+            "email_auth": False,
+            "google_oauth": False,
             "csrf": "",
             "account": None,
             "session_scope": None,

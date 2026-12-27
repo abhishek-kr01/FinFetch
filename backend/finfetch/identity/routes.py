@@ -1,10 +1,12 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import cast
+from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Request, Response
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
+from starlette.responses import RedirectResponse
 
 from finfetch.api.contracts import Problem
 from finfetch.identity.contracts import (
@@ -15,6 +17,7 @@ from finfetch.identity.contracts import (
     DeletionResult,
     EmailInput,
     FixtureMessage,
+    Intent,
     Login,
     OAuthAuthorize,
     OAuthCallback,
@@ -32,6 +35,8 @@ from finfetch.identity.contracts import (
     VerificationResult,
     Verify,
 )
+from finfetch.identity.google import GoogleOAuth
+from finfetch.identity.mail import ResendMail
 from finfetch.identity.models import Account, AccountToken, Identity, Session
 from finfetch.identity.security import (
     Passwords,
@@ -41,16 +46,18 @@ from finfetch.identity.security import (
     read_cookie,
     set_cookie,
     token,
+    valid_token,
 )
 from finfetch.identity.service import (
+    GOOGLE_PROVIDER,
     IDLE,
     PROVIDER,
     IdentityError,
+    account_services_enabled,
     browser_session,
     config,
     consume_link,
     database,
-    fixture_peer,
     fixtures,
     invalid_link,
     issue_link,
@@ -58,6 +65,7 @@ from finfetch.identity.service import (
     profile,
     protect,
     queue_deletion,
+    require_account_services,
     require_session,
     revoke_sessions,
     throttle,
@@ -82,7 +90,7 @@ def invalid_credentials() -> IdentityError:
 
 @router.get("/auth/context")
 async def context(request: Request, response: Response) -> BrowserContext:
-    if not config(request).auth_fixtures or not fixture_peer(request):
+    if not account_services_enabled(request):
         return BrowserContext(fixtures=False, csrf="", account=None)
     browser = read_cookie(request, "browser")
     if browser is None:
@@ -99,16 +107,38 @@ async def context(request: Request, response: Response) -> BrowserContext:
             account = await profile(db, user)
             session_scope = session.id
     return BrowserContext(
-        fixtures=True,
+        fixtures=config(request).auth_fixtures,
+        email_auth=config(request).auth_email_enabled,
+        google_oauth=config(request).google_oauth_enabled,
         csrf=csrf_token(browser, read_cookie(request, "session")),
         account=account,
         session_scope=session_scope,
     )
 
 
+def deliver_link(
+    request: Request,
+    background: BackgroundTasks,
+    browser: str,
+    email: str,
+    purpose: Purpose,
+    delivery: tuple[str, datetime],
+) -> None:
+    if config(request).auth_fixtures:
+        fixtures(request).deliver(browser, purpose, *delivery)
+    else:
+        mailer = cast(ResendMail, request.app.state.account_mailer)
+        # The response is the same regardless of account existence or send outcome.
+        background.add_task(
+            mailer.deliver, database(request), email, purpose, delivery[0]
+        )
+
+
 @router.post("/auth/register", status_code=202, response_model=CheckEmail)
-async def register(request: Request, body: Register) -> dict[str, str]:
-    transport = fixtures(request)
+async def register(
+    request: Request, body: Register, background: BackgroundTasks
+) -> dict[str, str]:
+    require_account_services(request, body.email, email_auth=True)
     browser = protect(request)
     await throttle(request, "register", body.email, 3)
     encoded = await passwords(request).hash(body.password)
@@ -127,13 +157,13 @@ async def register(request: Request, body: Register) -> dict[str, str]:
         if user:
             delivery = await issue_link(db, user, "verify")
     if delivery:
-        transport.deliver(browser, "verify", *delivery)
+        deliver_link(request, background, browser, body.email, "verify", delivery)
     return {"status": "check_email"}
 
 
 @router.post("/auth/login")
 async def login(request: Request, response: Response, body: Login) -> Profile:
-    fixtures(request)
+    require_account_services(request, body.email, email_auth=True)
     protect(request)
     await throttle(request, "login", body.email)
     async with database(request).sessions.begin() as db:
@@ -150,7 +180,7 @@ async def login(request: Request, response: Response, body: Login) -> Profile:
 
 @router.post("/auth/logout", status_code=204)
 async def logout(request: Request, response: Response) -> None:
-    fixtures(request)
+    require_account_services(request)
     protect(request)
     async with database(request).sessions.begin() as db:
         result = await browser_session(request, db, lock=True)
@@ -161,7 +191,7 @@ async def logout(request: Request, response: Response) -> None:
 
 @router.post("/auth/logout-all", status_code=204)
 async def logout_all(request: Request, response: Response) -> None:
-    fixtures(request)
+    require_account_services(request)
     protect(request)
     async with database(request).sessions.begin() as db:
         user, _ = await require_session(request, db, verified=False, lock=True)
@@ -170,9 +200,9 @@ async def logout_all(request: Request, response: Response) -> None:
 
 
 async def request_link(
-    request: Request, body: EmailInput, purpose: Purpose
+    request: Request, body: EmailInput, purpose: Purpose, background: BackgroundTasks
 ) -> dict[str, str]:
-    transport = fixtures(request)
+    require_account_services(request, body.email, email_auth=True)
     browser = protect(request)
     await throttle(request, purpose + "_send", body.email, 3)
     delivery = None
@@ -189,23 +219,27 @@ async def request_link(
         ):
             delivery = await issue_link(db, user, purpose)
     if delivery:
-        transport.deliver(browser, purpose, *delivery)
+        deliver_link(request, background, browser, body.email, purpose, delivery)
     return {"status": "check_email"}
 
 
 @router.post("/auth/resend-verification", status_code=202, response_model=CheckEmail)
-async def resend(request: Request, body: EmailInput) -> dict[str, str]:
-    return await request_link(request, body, "verify")
+async def resend(
+    request: Request, body: EmailInput, background: BackgroundTasks
+) -> dict[str, str]:
+    return await request_link(request, body, "verify", background)
 
 
 @router.post("/auth/forgot", status_code=202, response_model=CheckEmail)
-async def forgot(request: Request, body: EmailInput) -> dict[str, str]:
-    return await request_link(request, body, "reset")
+async def forgot(
+    request: Request, body: EmailInput, background: BackgroundTasks
+) -> dict[str, str]:
+    return await request_link(request, body, "reset", background)
 
 
 @router.post("/auth/verify", response_model=VerificationResult)
 async def verify(request: Request, response: Response, body: Verify) -> dict[str, bool]:
-    fixtures(request)
+    require_account_services(request, email_auth=True)
     browser = protect(request)
     await throttle(request, "verify_consume", browser, 12)
     async with database(request).sessions.begin() as db:
@@ -221,7 +255,7 @@ async def verify(request: Request, response: Response, body: Verify) -> dict[str
 
 @router.post("/auth/reset", status_code=204)
 async def reset(request: Request, response: Response, body: Reset) -> None:
-    fixtures(request)
+    require_account_services(request, email_auth=True)
     browser = protect(request)
     await throttle(request, "reset_consume", browser, 10)
     async with database(request).sessions.begin() as db:
@@ -248,7 +282,7 @@ async def fixture_message(request: Request, purpose: Purpose) -> dict[str, str |
 
 @router.get("/me")
 async def me(request: Request) -> Profile:
-    fixtures(request)
+    require_account_services(request)
     async with database(request).sessions.begin() as db:
         user, _ = await require_session(request, db)
         return await profile(db, user)
@@ -256,7 +290,7 @@ async def me(request: Request) -> Profile:
 
 @router.patch("/me")
 async def update_me(request: Request, body: ProfileUpdate) -> Profile:
-    fixtures(request)
+    require_account_services(request)
     protect(request)
     async with database(request).sessions.begin() as db:
         user, _ = await require_session(request, db, lock=True)
@@ -268,7 +302,7 @@ async def update_me(request: Request, body: ProfileUpdate) -> Profile:
 
 @router.post("/me/welcome", status_code=204)
 async def dismiss_welcome(request: Request) -> None:
-    fixtures(request)
+    require_account_services(request)
     protect(request)
     async with database(request).sessions.begin() as db:
         user, _ = await require_session(request, db, lock=True)
@@ -279,7 +313,7 @@ async def dismiss_welcome(request: Request) -> None:
 async def change_password(
     request: Request, response: Response, body: ChangePassword
 ) -> None:
-    fixtures(request)
+    require_account_services(request)
     browser = protect(request)
     await throttle(request, "change_password", browser)
     async with database(request).sessions.begin() as db:
@@ -302,7 +336,7 @@ async def change_password(
 
 @router.get("/me/sessions")
 async def sessions(request: Request) -> list[SessionInfo]:
-    fixtures(request)
+    require_account_services(request)
     at = now()
     async with database(request).sessions.begin() as db:
         user, current = await require_session(request, db)
@@ -328,7 +362,7 @@ async def sessions(request: Request) -> list[SessionInfo]:
 
 @router.delete("/me/sessions/{session_id}", status_code=204)
 async def revoke(request: Request, response: Response, session_id: UUID) -> None:
-    fixtures(request)
+    require_account_services(request)
     protect(request)
     async with database(request).sessions.begin() as db:
         user, current = await require_session(request, db, lock=True)
@@ -350,7 +384,7 @@ async def revoke(request: Request, response: Response, session_id: UUID) -> None
 async def delete_me(
     request: Request, response: Response, body: DeleteAccount
 ) -> dict[str, str]:
-    fixtures(request)
+    require_account_services(request)
     browser = protect(request)
     await throttle(request, "delete_account", browser)
     async with database(request).sessions.begin() as db:
@@ -375,9 +409,10 @@ async def delete_me(
     return {"status": "cleanup_pending"}
 
 
-@router.post("/auth/google/start", response_model=OAuthState)
-async def oauth_start(request: Request, body: OAuthStart) -> dict[str, str]:
-    transport = fixtures(request)
+@router.post("/auth/google/start", response_model_exclude_none=True)
+async def oauth_start(request: Request, body: OAuthStart) -> OAuthState:
+    google = cast(GoogleOAuth | None, request.app.state.google_oauth)
+    transport = fixtures(request) if google is None else None
     browser = protect(request)
     await throttle(request, "google_start", browser, 12)
     session_id = None
@@ -393,7 +428,13 @@ async def oauth_start(request: Request, body: OAuthStart) -> dict[str, str]:
                     "Enter your current password to link Google.",
                 )
             session_id = session.id
-    return {"state": transport.start(browser, body.intent, session_id)}
+    if google:
+        state, authorize = google.start(
+            browser, body.intent, session_id, body.next_path
+        )
+        return OAuthState(state=state, authorization_url=authorize)
+    assert transport
+    return OAuthState(state=transport.start(browser, body.intent, session_id))
 
 
 @router.post("/auth/google/fixture/authorize", response_model=OAuthCode)
@@ -418,44 +459,124 @@ def invalid_oauth() -> IdentityError:
 @router.post("/auth/google/callback", response_model=OAuthResult)
 async def oauth_callback(
     request: Request, response: Response, body: OAuthCallback
-) -> dict[str, str]:
+) -> OAuthResult:
     result = fixtures(request).consume(protect(request), body.state, body.code)
     if result is None:
         raise invalid_oauth()
     flow, claims = result
+    return await complete_google(
+        request,
+        response,
+        flow.intent,
+        flow.session_id,
+        PROVIDER,
+        claims.email,
+        claims.subject,
+    )
+
+
+@router.get("/auth/google/callback", response_class=RedirectResponse, status_code=303)
+async def google_redirect(
+    request: Request,
+    state: str | None = None,
+    code: str | None = None,
+    error: str | None = None,
+) -> RedirectResponse:
+    google = cast(GoogleOAuth | None, request.app.state.google_oauth)
+    if google is None:
+        raise IdentityError(404, "oauth_unavailable", "Google sign-in is unavailable.")
+    response = RedirectResponse(
+        "/account/sign-in?notice=google_failed",
+        status_code=303,
+        headers={"Referrer-Policy": "no-referrer"},
+    )
+    browser = read_cookie(request, "browser")
+    state = valid_token(state)
+    if browser is None or state is None:
+        return response
+    flow = google.consume(browser, state)
+    if flow is None:
+        return response
+    if flow.intent != "sign-in":
+        response.headers["Location"] = "/settings?notice=google_failed"
+    if error == "access_denied":
+        response.headers["Location"] = (
+            "/account/sign-in?notice=cancelled"
+            if flow.intent == "sign-in"
+            else "/settings?notice=google_failed"
+        )
+        return response
+    if error or not code or len(code) > 2048:
+        return response
+    claims = await google.exchange(flow, code)
+    test_email = config(request).google_test_email
+    if claims is None or (test_email and claims.email != test_email):
+        return response
+    try:
+        result = await complete_google(
+            request,
+            response,
+            flow.intent,
+            flow.session_id,
+            GOOGLE_PROVIDER,
+            claims.email,
+            claims.sub,
+            authoritative_email=claims.authoritative_email,
+        )
+    except IdentityError as exc:
+        if exc.code == "oauth_collision" and flow.intent == "sign-in":
+            response.headers["Location"] = (
+                "/account/sign-in?notice=google_link_required"
+            )
+        return response
+    response.headers["Location"] = {
+        "signed_in": f"/account/welcome?next={quote(flow.next_path, safe='')}",
+        "linked": "/settings?notice=linked",
+        "delete_confirm": "/settings?confirm=delete",
+    }[result.status]
+    return response
+
+
+async def complete_google(
+    request: Request,
+    response: Response,
+    intent: Intent,
+    session_id: UUID | None,
+    provider: str,
+    email: str,
+    subject: str,
+    *,
+    authoritative_email: bool = True,
+) -> OAuthResult:
     async with database(request).sessions.begin() as db:
         identity = await db.scalar(
             select(Identity).where(
-                Identity.provider == PROVIDER, Identity.subject == claims.subject
+                Identity.provider == provider, Identity.subject == subject
             )
         )
-        if flow.intent != "sign-in":
+        if intent != "sign-in":
             user, session = await require_session(request, db, lock=True)
-            if session.id != flow.session_id:
+            if session.id != session_id:
                 raise invalid_oauth()
-            if flow.intent == "delete":
+            if intent == "delete":
                 if identity is None or identity.account_id != user.id:
                     raise IdentityError(
                         403,
                         "reauth_required",
-                        "Use the Google test account linked to FinFetch.",
+                        "Use the Google account linked to FinFetch.",
                     )
                 session.deletion_reauth_at = now()
-                return {"status": "delete_confirm"}
-            if user.email != claims.email or (
-                identity and identity.account_id != user.id
-            ):
+                return OAuthResult(status="delete_confirm")
+            if user.email != email or (identity and identity.account_id != user.id):
                 raise IdentityError(
                     409,
                     "oauth_collision",
-                    "Choose the Google test email matching this account.",
+                    "Choose the Google email matching this account.",
                 )
             if identity is None:
                 linked = await db.scalar(
                     insert(Identity)
-                    .values(
-                        account_id=user.id, provider=PROVIDER, subject=claims.subject
-                    )
+                    .values(account_id=user.id, provider=provider, subject=subject)
                     .on_conflict_do_nothing()
                     .returning(Identity.id)
                 )
@@ -465,7 +586,7 @@ async def oauth_callback(
                         "oauth_collision",
                         "This sign-in method could not be linked.",
                     )
-            return {"status": "linked"}
+            return OAuthResult(status="linked")
 
         candidate: Account | None
         if identity:
@@ -475,11 +596,17 @@ async def oauth_callback(
                 .with_for_update()
             )
         else:
+            if not authoritative_email:
+                raise IdentityError(
+                    409,
+                    "oauth_collision",
+                    "Verify your email with your existing method before linking Google.",
+                )
             candidate = await db.scalar(
                 insert(Account)
                 .values(
-                    email=claims.email,
-                    name=claims.email.split("@", 1)[0],
+                    email=email,
+                    name=email.split("@", 1)[0],
                     verified_at=now(),
                 )
                 .on_conflict_do_nothing(index_elements=[Account.email])
@@ -491,12 +618,17 @@ async def oauth_callback(
                     "oauth_collision",
                     "Sign in with your existing method, then link Google in Settings.",
                 )
-            db.add(
-                Identity(
-                    account_id=candidate.id, provider=PROVIDER, subject=claims.subject
-                )
+            linked = await db.scalar(
+                insert(Identity)
+                .values(account_id=candidate.id, provider=provider, subject=subject)
+                .on_conflict_do_nothing()
+                .returning(Identity.id)
             )
+            if linked is None:
+                raise IdentityError(
+                    409, "oauth_collision", "This sign-in method could not be linked."
+                )
         if candidate is None:
             raise invalid_oauth()
         await issue_session(request, db, response, candidate)
-    return {"status": "signed_in"}
+    return OAuthResult(status="signed_in")

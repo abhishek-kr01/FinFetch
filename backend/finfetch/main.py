@@ -14,6 +14,8 @@ from finfetch.api.routes import api, root_health
 from finfetch.db import Database
 from finfetch.http import RequestMetadata, problem, register_errors
 from finfetch.identity.fixtures import Fixtures
+from finfetch.identity.google import GoogleOAuth
+from finfetch.identity.mail import ResendMail
 from finfetch.identity.routes import router as identity
 from finfetch.identity.security import Passwords
 from finfetch.identity.service import IdentityError
@@ -46,11 +48,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.database = Database(config.database)
         app.state.config = config
         app.state.account_fixtures = Fixtures() if config.auth_fixtures else None
-        app.state.passwords = Passwords() if config.auth_fixtures else None
-        app.state.rate_key = secrets.token_bytes(32)
+        mailer = None
+        if config.auth_email_enabled:
+            assert config.resend_api_key and config.email_from
+            mailer = ResendMail(
+                config.app_origin,
+                config.email_from,
+                config.resend_api_key.get_secret_value(),
+                config.auth_email_daily_limit,
+            )
+        app.state.account_mailer = mailer
+        google = None
+        if config.google_oauth_enabled:
+            assert config.google_client_secret
+            google = GoogleOAuth(
+                config.google_client_id,
+                config.google_client_secret.get_secret_value(),
+                config.google_redirect_uri,
+            )
+        app.state.google_oauth = google
+        app.state.passwords = (
+            Passwords() if config.auth_fixtures or mailer or google else None
+        )
+        app.state.rate_key = (
+            config.auth_rate_key.get_secret_value().encode()
+            if (mailer or google) and config.auth_rate_key
+            else secrets.token_bytes(32)
+        )
         try:
             yield
         finally:
+            if mailer:
+                await mailer.close()
+            if google:
+                await google.close()
             await app.state.database.close()
 
     app = FastAPI(title="FinFetch API", version="0.1.0", debug=False, lifespan=lifespan)

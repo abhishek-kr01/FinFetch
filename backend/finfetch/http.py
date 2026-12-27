@@ -92,6 +92,7 @@ class RequestMetadata:
             or path.startswith("/api/v1/conversations/")
             or path.startswith("/api/v1/ai/runs/")
             or path == "/api/v1/ai/context"
+            or path.startswith("/api/v1/auth/")
             or path.startswith("/api/v1/admin/")
             or path == "/api/v1/feedback"
         )
