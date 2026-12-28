@@ -1034,14 +1034,7 @@ Account deletion revokes sessions/access immediately, cancels active runs, marks
 
 ### 15.1 Configuration and deployment checklist
 
-| Group | Configuration and status |
-|---|---|
-| App | M1A backend reads `FINFETCH_APP_ENV`, `FINFETCH_APP_ORIGIN`, `FINFETCH_DATABASE_URL` and `FINFETCH_LOG_LEVEL` from the process or `backend/.env.v2`. The Next.js rewrite uses `FINFETCH_BACKEND_ORIGIN`. Host and session/CSRF enforcement settings are future work. |
-| Market data | DATA_MODE, market flags, provider credentials, per-dataset rights/coverage/quota configuration |
-| AI | Reserve `FINFETCH_GEMINI_API_KEY` for the approved integration. Model, enablement, native web/file gates and budgets are future work. |
-| Storage/email | private bucket/endpoint/key, file limits/retention, RESEND_API_KEY and verified EMAIL_FROM |
-| OAuth | client ID/secret, exact callback and allowed origin |
-| Jobs | worker enabled, poll/lease/attempt settings, schedule and quota limits |
+The [backend environment template](../backend/.env.v2.example) and [frontend environment template](../frontend/.env.example) list the implemented runtime settings. The [setup checklist](../README.md#environment-variable-checklist) distinguishes required, optional, local-only and hosted configuration. Provider rights and budgets are enforced through application and database controls. Local attachments and durable jobs share the V2 PostgreSQL connection. Scheduling runs outside application startup. Hosted object storage and future provider settings require implementation and approval before they enter the templates.
 
 Validate required configuration at startup for enabled features; disabled features must not require missing credentials. No insecure defaults. Redact environment diagnostics. Liveness indicates process alive; readiness indicates required DB/schema available, not every third-party provider healthy; provider state is a separate capability/operational status. Use isolated databases and object prefixes. Migration job before release traffic; do not race migrations at every web replica. Ensure graceful shutdown stops accepting work, releases clients and handles in-flight jobs/run recovery. Local startup and DB readiness reported verified; hosted validation pending. Free object storage may require billing setup or have limits; if unacceptable, local mock/storage in dev and gate public uploads. No automatic service upgrades.
 

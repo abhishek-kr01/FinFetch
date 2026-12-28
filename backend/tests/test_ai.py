@@ -47,7 +47,7 @@ def test_ai_gate_and_input_validation() -> None:
             "app_origin": "https://finfetch.example",
             "ai_fixtures": True,
         },
-        {"gemini_probe_enabled": True, "auth_fixtures": True},
+        {"gemini_probe_enabled": True, "auth_fixtures": True, "gemini_api_key": None},
         {"gemini_model": "another-model"},
     ):
         with pytest.raises(ValidationError):
