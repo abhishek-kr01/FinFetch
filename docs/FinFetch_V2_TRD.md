@@ -436,6 +436,8 @@ Admin audit tracks actor, action, target, time and reason; private chat/document
 
 Local/dev/staging/production use isolated databases, storage prefixes, OAuth callbacks and API credentials where possible. Use managed free services only after verifying quotas, terms, sleeping behavior and worker/scheduling support. No automatic upgrade or paid fallback. If free hosting cannot sustain worker execution or SSE, use local/demo operation or approve scope adjustment; hosting selection remains OPEN.
 
+Use the [environment variable checklist](../README.md#environment-variable-checklist) and linked templates for actual runtime names. The examples below describe design candidates.
+
 | **Config group** | **Examples (names proposed, no values)**                                                                                   |
 |------------------|----------------------------------------------------------------------------------------------------------------------------|
 | App              | APP_ENV, APP_ORIGIN, DATABASE_URL, SESSION_SECRET (if needed for CSRF signing), ALLOWED_HOSTS                              |

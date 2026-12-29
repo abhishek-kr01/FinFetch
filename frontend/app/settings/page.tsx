@@ -10,6 +10,7 @@ export default async function SettingsPage({
     <AccountSettings
       confirmDeletion={params.confirm === "delete"}
       linked={params.notice === "linked"}
+      googleFailed={params.notice === "google_failed"}
     />
   );
 }

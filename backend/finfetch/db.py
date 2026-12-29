@@ -1,10 +1,14 @@
 import asyncio
+import os
+import ssl
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+import certifi
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from asyncpg import PostgresError  # type: ignore[import-untyped]
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
@@ -22,6 +26,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from finfetch.settings import BACKEND_ROOT
+
+CONNECT_TIMEOUT = 7
+READINESS_ATTEMPT_TIMEOUT = 8
+READINESS_RETRY_DELAY = 0.25
 
 
 class Base(DeclarativeBase):
@@ -69,6 +77,15 @@ def migration_heads(connection: Connection) -> set[str]:
     return set(MigrationContext.configure(connection).get_current_heads())
 
 
+def database_connect_args(url: URL) -> dict[str, float | ssl.SSLContext]:
+    args: dict[str, float | ssl.SSLContext] = {"timeout": CONNECT_TIMEOUT}
+    if url.query.get("ssl") == "verify-full":
+        args["ssl"] = ssl.create_default_context(
+            cafile=os.environ.get("PGSSLROOTCERT") or certifi.where()
+        )
+    return args
+
+
 class Database:
     def __init__(self, url: URL) -> None:
         self.engine = create_async_engine(
@@ -78,7 +95,7 @@ class Database:
             pool_size=5,
             max_overflow=0,
             pool_timeout=2,
-            connect_args={"timeout": 2},
+            connect_args=database_connect_args(url),
         )
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
         self.expected_heads = set(
@@ -86,11 +103,20 @@ class Database:
         )
 
     async def ready(self) -> bool:
-        try:
-            async with asyncio.timeout(3), self.engine.connect() as connection:
-                return await connection.run_sync(migration_heads) == self.expected_heads
-        except (OSError, SQLAlchemyError, TimeoutError):
-            return False
+        for attempt in range(2):
+            try:
+                async with (
+                    asyncio.timeout(READINESS_ATTEMPT_TIMEOUT),
+                    self.engine.connect() as connection,
+                ):
+                    return (
+                        await connection.run_sync(migration_heads)
+                        == self.expected_heads
+                    )
+            except (OSError, PostgresError, SQLAlchemyError):
+                if attempt == 0:
+                    await asyncio.sleep(READINESS_RETRY_DELAY)
+        return False
 
     async def close(self) -> None:
         await self.engine.dispose()

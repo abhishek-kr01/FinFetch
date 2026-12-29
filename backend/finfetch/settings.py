@@ -2,10 +2,12 @@ from pathlib import Path
 from typing import Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
+
+from finfetch.identity.contracts import Email
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,6 +26,17 @@ class Settings(BaseSettings):
     database_url: SecretStr
     log_level: Literal["INFO", "WARNING", "ERROR"] = "INFO"
     auth_fixtures: bool = False
+    auth_email_enabled: bool = False
+    resend_api_key: SecretStr | None = None
+    email_from: Email | None = None
+    auth_rate_key: SecretStr | None = None
+    auth_email_test_recipient: Email | None = None
+    auth_email_daily_limit: int = Field(default=25, ge=1, le=90)
+    google_oauth_enabled: bool = False
+    google_client_id: str = ""
+    google_client_secret: SecretStr | None = None
+    google_redirect_uri: str = ""
+    google_test_email: Email | None = None
     admin_fixtures: bool = False
     research_fixtures: bool = False
     sec_fundamentals_pilot: bool = False
@@ -55,6 +68,13 @@ class Settings(BaseSettings):
         raise ValueError(
             "A PostgreSQL (postgresql+asyncpg) URL with a host and database is required"
         )
+
+    @field_validator(
+        "email_from", "auth_email_test_recipient", "google_test_email", mode="before"
+    )
+    @classmethod
+    def blank_email_is_unset(cls, value: object) -> object:
+        return None if value == "" else value
 
     def model_post_init(self, __context: object, /) -> None:
         try:
@@ -111,6 +131,43 @@ class Settings(BaseSettings):
         except ValueError:
             pass
         raise ValueError("An HTTP(S) app origin is required (HTTPS outside local/test)")
+
+    @model_validator(mode="after")
+    def validate_account_providers(self) -> Self:
+        if not (self.auth_email_enabled or self.google_oauth_enabled):
+            return self
+        origin = urlsplit(self.app_origin)
+        if (
+            self.auth_fixtures
+            or not self.auth_rate_key
+            or len(self.auth_rate_key.get_secret_value().strip()) < 32
+            or (
+                origin.scheme != "https"
+                and origin.hostname not in ("localhost", "127.0.0.1", "::1")
+            )
+        ):
+            raise ValueError("Live account providers require safe isolated settings")
+        if self.auth_email_enabled and (
+            not self.resend_api_key
+            or not self.resend_api_key.get_secret_value().strip()
+            or not self.email_from
+            or (self.app_env != "production" and not self.auth_email_test_recipient)
+        ):
+            raise ValueError(
+                "Account email requires a sender, key and safe test settings"
+            )
+        if self.google_oauth_enabled and (
+            not self.google_client_id.endswith(".apps.googleusercontent.com")
+            or not self.google_client_secret
+            or not self.google_client_secret.get_secret_value().strip()
+            or (self.app_env != "production" and not self.google_test_email)
+            or self.google_redirect_uri
+            != f"{self.app_origin.rstrip('/')}/api/v1/auth/google/callback"
+        ):
+            raise ValueError(
+                "Google OAuth requires credentials and the same-origin callback"
+            )
+        return self
 
     @classmethod
     def load(cls) -> Self:

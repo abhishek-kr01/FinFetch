@@ -31,6 +31,7 @@ from finfetch.identity.security import (
 from finfetch.settings import Settings
 
 PROVIDER = "google-fixture"
+GOOGLE_PROVIDER = "google"
 MAX_AGE = timedelta(days=30)
 IDLE = timedelta(days=7)
 
@@ -61,6 +62,37 @@ def fixtures(request: Request) -> Fixtures:
             503, "accounts_unavailable", "Account services are unavailable."
         )
     return fixture
+
+
+def account_services_enabled(request: Request) -> bool:
+    if config(request).auth_fixtures:
+        return fixture_peer(request)
+    return (
+        request.app.state.account_mailer is not None
+        or request.app.state.google_oauth is not None
+    )
+
+
+def require_account_services(
+    request: Request, email: str | None = None, *, email_auth: bool = False
+) -> None:
+    if not account_services_enabled(request) or (
+        email_auth
+        and not config(request).auth_fixtures
+        and not config(request).auth_email_enabled
+    ):
+        raise IdentityError(
+            503, "accounts_unavailable", "Account services are unavailable."
+        )
+    if email is None:
+        return
+    settings = config(request)
+    if (settings.auth_fixtures and not email.endswith("@example.test")) or (
+        settings.auth_email_enabled
+        and settings.auth_email_test_recipient
+        and email != settings.auth_email_test_recipient
+    ):
+        raise IdentityError(422, "validation_error", "Use the configured test email.")
 
 
 def fixture_peer(request: Request) -> bool:
@@ -183,7 +215,8 @@ async def require_session(
 async def profile(db: AsyncSession, account: Account) -> Profile:
     linked = await db.scalar(
         select(Identity.id).where(
-            Identity.account_id == account.id, Identity.provider == PROVIDER
+            Identity.account_id == account.id,
+            Identity.provider.in_((PROVIDER, GOOGLE_PROVIDER)),
         )
     )
     return Profile(

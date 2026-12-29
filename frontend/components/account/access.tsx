@@ -43,7 +43,11 @@ export function AccountAccess({ step }: { step: AccountStep }) {
   const [linkRejected, setLinkRejected] = useState(false);
   const [googleIntent, setGoogleIntent] = useState("sign-in");
   const user = auth.data?.account;
-  const disabled = !auth.data?.fixtures || action.seconds > 0;
+  const emailEnabled = auth.data?.fixtures || auth.data?.email_auth;
+  const googleEnabled = auth.data?.fixtures || auth.data?.google_oauth;
+  const disabled =
+    !(step === "welcome" ? auth.data?.csrf : emailEnabled) ||
+    action.seconds > 0;
   const needsEmail =
     step === "sign-in" ||
     step === "create" ||
@@ -73,6 +77,12 @@ export function AccountAccess({ step }: { step: AccountStep }) {
         setNotice("Email verified. Sign in to continue.");
       if (url.searchParams.get("notice") === "cancelled")
         setNotice("Google sign-in was cancelled.");
+      if (url.searchParams.get("notice") === "google_failed")
+        setNotice("Google sign-in did not complete. Try again.");
+      if (url.searchParams.get("notice") === "google_link_required")
+        setNotice(
+          "Sign in with your existing method, then link Google in Settings.",
+        );
     }, 0);
     return () => window.clearTimeout(timer);
   }, [step]);
@@ -152,11 +162,16 @@ export function AccountAccess({ step }: { step: AccountStep }) {
 
   function startGoogle() {
     void action.run(async () => {
-      const { state } = await auth.mutate("/auth/google/start", {
-        intent: "sign-in",
-      });
+      const { state, authorization_url } = await auth.mutate(
+        "/auth/google/start",
+        {
+          intent: "sign-in",
+          next_path: destination,
+        },
+      );
       go(
-        `/account/google?next=${encodeURIComponent(destination)}#state=${state}`,
+        authorization_url ??
+          `/account/google?next=${encodeURIComponent(destination)}#state=${state}`,
       );
     });
   }
@@ -234,7 +249,7 @@ export function AccountAccess({ step }: { step: AccountStep }) {
           {!auth.data && !auth.failed && step !== "deleted" && (
             <p role="status">Checking account services…</p>
           )}
-          {(auth.failed || auth.data?.fixtures === false) &&
+          {(auth.failed || (auth.data && !auth.data.csrf)) &&
             step !== "deleted" && (
               <Feedback error>
                 {step === "sign-in"
@@ -455,7 +470,9 @@ export function AccountAccess({ step }: { step: AccountStep }) {
                   <button
                     className="control"
                     type="button"
-                    disabled={disabled || action.busy}
+                    disabled={
+                      !googleEnabled || action.seconds > 0 || action.busy
+                    }
                     onClick={startGoogle}
                   >
                     {auth.data?.fixtures

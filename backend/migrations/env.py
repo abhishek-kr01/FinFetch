@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from finfetch.admin import models as _admin_models  # noqa: F401
 from finfetch.ai import models as _ai_models  # noqa: F401
-from finfetch.db import Base
+from finfetch.db import Base, database_connect_args
 from finfetch.identity import models as _identity_models  # noqa: F401
 from finfetch.library import models as _library_models  # noqa: F401
 from finfetch.market import financial_tables as _financial_tables  # noqa: F401
@@ -26,11 +26,12 @@ def migrate(connection: Connection) -> None:
 
 
 async def run_online(settings: Settings) -> None:
+    url = settings.database
     engine = create_async_engine(
-        settings.database,
+        url,
         poolclass=pool.NullPool,
         hide_parameters=True,
-        connect_args={"timeout": 5},
+        connect_args=database_connect_args(url),
     )
     try:
         async with engine.connect() as connection:

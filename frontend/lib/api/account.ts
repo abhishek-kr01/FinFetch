@@ -18,14 +18,18 @@ const profile = z.object({
 const context = z
   .object({
     fixtures: z.boolean(),
+    email_auth: z.boolean().default(false),
+    google_oauth: z.boolean().default(false),
     csrf: z.string().regex(/^(?:[a-f0-9]{64})?$/),
     account: profile.nullable(),
     session_scope: z.uuid().nullable(),
   })
   .refine(
-    ({ fixtures, csrf, account, session_scope }) =>
+    ({ fixtures, email_auth, google_oauth, csrf, account, session_scope }) =>
       (account === null) === (session_scope === null) &&
-      (fixtures ? Boolean(csrf) : !csrf && account === null),
+      (fixtures || email_auth || google_oauth
+        ? Boolean(csrf)
+        : !csrf && account === null),
   );
 const session = z.object({
   id: z.uuid(),
@@ -53,7 +57,24 @@ const writes = {
   "/auth/reset": [signedOut, 204],
   "/auth/logout": [signedOut, 204],
   "/auth/logout-all": [signedOut, 204],
-  "/auth/google/start": [z.object({ state: opaque }), 200],
+  "/auth/google/start": [
+    z.object({
+      state: opaque,
+      authorization_url: z
+        .url()
+        .refine((value) => {
+          const url = new URL(value);
+          return (
+            url.origin === "https://accounts.google.com" &&
+            url.pathname === "/o/oauth2/v2/auth" &&
+            !url.username &&
+            !url.password
+          );
+        })
+        .optional(),
+    }),
+    200,
+  ],
   "/auth/google/fixture/authorize": [z.object({ code: opaque }), 200],
   "/auth/google/fixture/cancel": [z.undefined(), 204],
   "/auth/google/callback": [

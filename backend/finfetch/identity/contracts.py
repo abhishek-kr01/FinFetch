@@ -9,6 +9,19 @@ Email = Annotated[
         strip_whitespace=True,
         to_lower=True,
         max_length=254,
+        pattern=(
+            r"(?i)^[a-z0-9][a-z0-9._+-]{0,63}@"
+            r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+            r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+        ),
+    ),
+]
+FixtureEmail = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        to_lower=True,
+        max_length=254,
         pattern=r"(?i)^[a-z0-9][a-z0-9._+-]{0,63}@example\.test$",
     ),
 ]
@@ -67,11 +80,12 @@ class DeleteAccount(Payload):
 class OAuthStart(Payload):
     intent: Intent = "sign-in"
     password: Password | None = None
+    next_path: Annotated[str, StringConstraints(max_length=1600)] = "/"
 
 
 class OAuthAuthorize(Payload):
     state: Opaque
-    email: Email
+    email: FixtureEmail
 
 
 class OAuthCancel(Payload):
@@ -96,6 +110,8 @@ class Profile(BaseModel):
 
 class BrowserContext(BaseModel):
     fixtures: bool
+    email_auth: bool = False
+    google_oauth: bool = False
     csrf: str
     account: Profile | None
     session_scope: UUID | None = None
@@ -125,6 +141,7 @@ class DeletionResult(BaseModel):
 
 class OAuthState(BaseModel):
     state: Opaque
+    authorization_url: str | None = None
 
 
 class OAuthCode(BaseModel):
